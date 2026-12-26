@@ -32,7 +32,7 @@ final class GameArt {
     private static final HashMap<String, Bitmap> BG = new HashMap<>(), SLOT = new HashMap<>();
     private static boolean loaded;
 
-    private static File dir(Context c, Games.Game g) { return new File(c.getFilesDir(), "art/" + g.id); }
+    private static File dir(Context c, Games.Game g) { return new File(Store.files(c), "art/" + g.id); }
 
     /** The game's own backdrop, or null. */
     static Bitmap bg(Games.Game g) { return BG.get(g.id); }

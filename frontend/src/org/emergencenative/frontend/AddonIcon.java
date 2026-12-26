@@ -23,7 +23,7 @@ final class AddonIcon {
     private static final int SIZE_AT = 0x1712, IMAGE_AT = 0x171A, MAX = 0x4000;
     private static Bitmap cached;
 
-    private static File file(Context c, String id) { return new File(c.getFilesDir(), "addon_" + id + ".png"); }
+    private static File file(Context c, String id) { return new File(Store.files(c), "addon_" + id + ".png"); }
 
     /** The picture if we have it, else null (the caller draws its own). Cheap after the first call. */
     static Bitmap get(Context c, String id) {

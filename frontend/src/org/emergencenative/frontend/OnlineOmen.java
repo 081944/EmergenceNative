@@ -44,7 +44,7 @@ final class OnlineOmen {
 
     private static volatile boolean busy;
 
-    static File dir(Context c) { return new File(c.getFilesDir(), "art/omen"); }
+    static File dir(Context c) { return new File(Store.files(c), "art/omen"); }
 
     /**
      * Fetches the omen off the interface thread if it is still missing: the wiki first; SteamGridDB only when
@@ -59,7 +59,7 @@ final class OnlineOmen {
         final Context app = c.getApplicationContext();
         final String key = OnlineArt.sgdbKey(app);
         busy = true;
-        final File ext = c.getExternalFilesDir(null);
+        final File ext = Store.root(c);
         new Thread(() -> {
             boolean got = false;
             // Developer aid (and a device with no network): a picture placed at import/omen.png stands in for the

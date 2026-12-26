@@ -199,7 +199,7 @@ final class PlayerReport {
                 }
             }
         }
-        File launcher = c.getExternalFilesDir("logs");
+        File launcher = Store.logs(c);
         if (launcher != null) attach(files, "launcher_log", tail(new File(launcher, "launcher.log"), 256 << 10), player);
         attach(files, "logcat", logcat(), player);
         if (trace != null && trace.length > 0) attach(files, "trace", trace, player, true);
@@ -227,7 +227,7 @@ final class PlayerReport {
         return build(c, reports, game, "crash", "", crashId, trace);
     }
 
-    static File traceFile(Context c, String crashId) { return new File(new File(c.getFilesDir(), "crash-traces"), crashId + ".trace"); }
+    static File traceFile(Context c, String crashId) { return new File(new File(Store.files(c), "crash-traces"), crashId + ".trace"); }
 
     /** Keeps Android's trace of a crash (native tombstone or ANR dump) beside the waiting report. */
     static void keepTrace(Context c, String crashId, InputStream in) {

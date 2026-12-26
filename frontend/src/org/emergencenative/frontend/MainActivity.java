@@ -126,6 +126,13 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         live = this;
+        // Games, saves and settings live in shared storage's Games/GearsOfWar3 (Store). Without all-files access
+        // nothing may be written there, so ask for it once, before any screen or setting is read.
+        if (!Store.granted(this)) { askGameFolder(); return; }
+        Store.refresh();
+        Store.settingsIn(this);     // settings kept in the Games folder, back into this install
+        Store.watchSettings(this);  // and every change written there from now on
+        T.load(this);               // the language the settings file may have brought back
         Journal.watchMain();
         Saves.watchSettings(this);   // a changed setting is backed up by itself
         // For looking at a language from a tool ("--es lang fr"): set it and start afresh, as Settings does.
@@ -781,6 +788,8 @@ public final class MainActivity extends Activity {
     // ---- Installing a game ----
 
     private static final int PICK_FOLDER = 41, PICK_FILE = 42;
+    /** The Android page that grants all-files access, which the Games/GearsOfWar3 root needs (Store). */
+    private static final int PICK_ACCESS = 45;
     private Games.Game picking;
     private java.util.function.Consumer<android.net.Uri> picked;
 
@@ -833,6 +842,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_ACCESS) { Store.refresh(); recreate(); return; }
         if (request == PICK_TREE) {
             final java.util.function.Consumer<android.net.Uri> then = picked;
             picked = null;
@@ -956,7 +966,7 @@ public final class MainActivity extends Activity {
                 final String id = selected.id;
                 new Thread(() -> {
                     try {
-                        java.io.File out = new java.io.File(app.getExternalFilesDir(null), "report-test.json");
+                        java.io.File out = new java.io.File(Store.files(app), "report-test.json");
                         try (java.io.FileOutputStream o = new java.io.FileOutputStream(out)) {
                             o.write(PlayerReport.build(app, reports, id, "graphics", "Test note from the tools. Ünïcode ok.", null, null).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                         }
@@ -1325,7 +1335,7 @@ public final class MainActivity extends Activity {
     /** Settings switch for the online artwork: off forgets the fetched pictures, on fetches them again. */
     void onlineArtChanged() {
         java.io.File[] dirs = new java.io.File[Games.ALL.length];
-        for (int i = 0; i < dirs.length; i++) dirs[i] = new java.io.File(getFilesDir(), "art/" + Games.ALL[i].id);
+        for (int i = 0; i < dirs.length; i++) dirs[i] = new java.io.File(Store.files(this), "art/" + Games.ALL[i].id);
         if (!OnlineArt.enabled(this)) { OnlineArt.forget(dirs); OnlineOmen.forget(this); }
         GameArt.trim(); GameArt.load(this);
         refresh();
@@ -1924,11 +1934,39 @@ public final class MainActivity extends Activity {
         java.io.File card = Games.card(this);
         if (card == null) { storageChosen(0); return; }
         LinearLayout p = Screens.panel(this, T.t("Supply Depot"), T.t("Where should your games live?"), T.t("Each game takes about 8 GB. Your saves and settings go with them.\n\nThis device is the better choice when there's room: installs are several times faster, and games load faster too. A microSD card works, but writing to it is slow, and a slow card can also load textures late in a game."));
-        View device = Kit.row(ui, Art.STORAGE, T.t("This device"), free(getExternalFilesDir(null)) + T.t(" free  ·  recommended: fastest to install and load"), null, v -> { closeDialog(); storageChosen(0); });
+        View device = Kit.row(ui, Art.STORAGE, T.t("This device"), free(Games.base(this)) + T.t(" free  ·  recommended: fastest to install and load"), null, v -> { closeDialog(); storageChosen(0); });
         View sd = Kit.row(ui, Art.STORAGE, T.t("microSD card"), free(card) + T.t(" free  ·  slower to install, may load more slowly"), null, v -> { closeDialog(); storageChosen(1); });
         Kit.add(p, device, -1, -2, 14);
         Kit.add(p, sd, -1, -2, 8);
         dialog(p, device);
+    }
+
+    /**
+     * All-files access, the one permission this build needs: the games, their saves and this launcher's settings
+     * live in shared storage's Games/GearsOfWar3, where only that permission may write. Tapping the screen opens
+     * Android's own page; coming back runs onCreate again, which finds access granted and carries on.
+     */
+    private void askGameFolder() {
+        TextView say = new TextView(this);
+        say.setText("Emergence Native 会把游戏、存档和启动器设置全部放在机身存储的\n"
+                + "Games/GearsOfWar3 里。\n\n"
+                + "点一下这里，在 Android 的“所有文件访问权限”页面里为 Emergence Native 打开权限，然后返回。\n\n"
+                + "This build keeps its games, saves and settings in Games/GearsOfWar3 on shared storage. "
+                + "Tap here, switch on all-files access for Emergence Native, then come back.");
+        say.setTextSize(19);
+        say.setPadding(56, 56, 56, 56);
+        say.setGravity(Gravity.CENTER_VERTICAL);
+        say.setLineSpacing(Ui.dp(5), 1f);
+        say.setOnClickListener(v -> {
+            try { startActivityForResult(Store.grantIntent(this), PICK_ACCESS); }
+            catch (ActivityNotFoundException e) {
+                // Some builds of Android only offer the list of apps; the player picks this one there.
+                try { startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), PICK_ACCESS); }
+                catch (ActivityNotFoundException ignored) { Toast.makeText(this, "No settings page for file access on this device.", Toast.LENGTH_LONG).show(); }
+            }
+        });
+        setContentView(say);
+        Journal.note("storage", "all-files access missing: Games/GearsOfWar3 cannot be written yet");
     }
 
     /** The walkthrough's file step, so coming back from Android's file access page can ask about RAAM's Shadow. */

@@ -14,6 +14,7 @@ public final class App extends Application {
         String process = getProcessName();
         if (process == null || !process.endsWith(":game")) {
             Prefs.firstRunAgainIfAsked(this);   // before anything reads a setting (developer reset, adb only)
+            Store.settingsIn(this);             // settings kept in Games/GearsOfWar3, back before any text is chosen
             T.load(this);
             // What this device is (chip, GPU, memory), found out off the interface thread before a screen asks.
             new Thread(() -> Device.info(this), "device").start();

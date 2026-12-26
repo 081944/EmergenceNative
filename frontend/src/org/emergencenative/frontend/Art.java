@@ -106,7 +106,7 @@ final class Art {
      */
     static void loadDeviceArt(android.content.Context c) {
         if (deviceEmblem != null) return;
-        java.io.File f = new java.io.File(c.getFilesDir(), DEVICE_EMBLEM);
+        java.io.File f = new java.io.File(Store.files(c), DEVICE_EMBLEM);
         if (f.isFile() && f.length() < (8L << 20)) deviceEmblem = android.graphics.BitmapFactory.decodeFile(f.getPath());
     }
 

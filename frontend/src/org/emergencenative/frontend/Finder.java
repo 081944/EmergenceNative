@@ -148,8 +148,30 @@ final class Finder {
     private static List<Found> look(Context c) {
         ArrayList<Found> out = new ArrayList<>();
         seenRars = new ArrayList<>();
+        // This port's own Games folder first, then the rest of the device. On a handheld holding a large library
+        // (the owner's Thor, 2026-12-14: 892 GB in Games, 94,000 files in that folder alone) the walk below runs
+        // out of budget before it reaches a game kept in our own folder, and the disc image looks like it is not
+        // there at all. Its own folder is 94,000 files at most, so a smaller allowance is plenty for it.
+        File own = Store.root(c);
+        if (own != null && own.isDirectory()) {
+            for (Root r : roots(c)) {
+                String root = r.dir.getAbsolutePath(), mine = own.getAbsolutePath();
+                if (!mine.startsWith(root)) continue;
+                budget = 120_000;
+                String below = mine.length() > root.length() ? mine.substring(root.length()) : "";
+                StringBuilder where = new StringBuilder(r.name);
+                for (String part : below.split(File.separator)) if (!part.isEmpty()) where.append("  ›  ").append(part);
+                walk(c, r, own, where.toString(), 0, out);
+                break;
+            }
+        }
         budget = 250_000;   // files and folders looked at, at most: a huge card cannot keep it busy for long
         for (Root r : roots(c)) walk(c, r, r.dir, r.name, 0, out);
+        // The folder looked at first is inside the one walked afterwards: keep one entry each.
+        ArrayList<Found> once = new ArrayList<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (Found f : out) if (seen.add(f.kind + "|" + f.file.getAbsolutePath() + "|" + f.entry)) once.add(f);
+        out = once;
         rars = Collections.unmodifiableList(seenRars);
         // Files in a folder named for the console first (where people keep them), then shallower ones.
         Collections.sort(out, (x, y) -> {

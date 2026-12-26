@@ -353,7 +353,7 @@ final class TopScene extends View {
                 largest = Math.max(largest, cr.bytes);
                 crates.add(cr);
             }
-            android.os.StatFs fs = new android.os.StatFs(a.getFilesDir().getPath());
+            android.os.StatFs fs = new android.os.StatFs(Store.root(a).getPath());
             long free = fs.getAvailableBytes(), all = Math.max(1, fs.getTotalBytes());
             freeText = Games.size(free);
             totalText = Games.size(all);

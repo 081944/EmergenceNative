@@ -249,7 +249,7 @@ final class Splash {
      * Any failure leaves the intent as it was: the host then shows its plain screen.
      */
     void attach(Context c, Intent start) {
-        File dir = new File(c.getFilesDir(), "splash");
+        File dir = new File(Store.files(c), "splash");
         if (!dir.isDirectory() && !dir.mkdirs()) return;
         File fb = new File(dir, "bg.jpg"), fl = new File(dir, "logo.png");
         try {

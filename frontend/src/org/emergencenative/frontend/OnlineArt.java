@@ -66,7 +66,7 @@ final class OnlineArt {
     static String sgdbKey(Context c) {
         String k = Prefs.get(c).getString(Prefs.SGDB_KEY, "");
         if (k.isEmpty()) {
-            File ext = c.getExternalFilesDir(null), f = ext == null ? null : new File(ext, "import/steamgriddb.txt");
+            File ext = Store.root(c), f = ext == null ? null : new File(ext, "import/steamgriddb.txt");
             if (f != null && f.isFile() && f.length() < 256) {
                 try { k = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8").trim(); } catch (IOException ignored) {}
                 if (k.matches("[0-9a-fA-F]{32}")) Prefs.get(c).edit().putString(Prefs.SGDB_KEY, k).apply();
@@ -116,7 +116,7 @@ final class OnlineArt {
      * Edition's key art, 1920x1080), which is the walkthrough's own colours.
      */
     static final String[] TOUR = {"ar849"};
-    static File tourDir(Context c) { return new File(c.getFilesDir(), "art/tour"); }
+    static File tourDir(Context c) { return new File(Store.files(c), "art/tour"); }
 
     static void fetchTour(Context c, Runnable done) {
         if (!enabled(c)) return;

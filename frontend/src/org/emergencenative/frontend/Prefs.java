@@ -16,7 +16,7 @@ final class Prefs {
      *   adb shell "echo > /storage/emulated/0/Android/data/org.emergencenative.frontend/files/first-run-again"
      */
     static void firstRunAgainIfAsked(Context c) {
-        java.io.File ext = c.getExternalFilesDir(null);
+        java.io.File ext = Store.root(c);
         java.io.File flag = ext == null ? null : new java.io.File(ext, "first-run-again");
         if (flag == null || !flag.isFile() || !flag.delete()) return;
         // Folder grants first (backup folder, game folders): nothing can be written to them from here on.
@@ -26,6 +26,7 @@ final class Prefs {
                     | (p.isWritePermission() ? android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0)); }
             catch (SecurityException ignored) {}
         }
+        Store.settingsForget(c);    // the copy in Games/GearsOfWar3 goes too, or the next start would restore it
         String[] names = new java.io.File(c.getApplicationInfo().dataDir, "shared_prefs").list();
         if (names != null) for (String n : names)
             if (n.endsWith(".xml")) c.getSharedPreferences(n.substring(0, n.length() - 4), Context.MODE_PRIVATE).edit().clear().commit();

@@ -128,7 +128,7 @@ final class Music implements NowPlaying.Source {
         sync();
     }
 
-    private java.io.File note() { return new java.io.File(app.getFilesDir(), "music_resume.txt"); }
+    private java.io.File note() { return new java.io.File(Store.files(app), "music_resume.txt"); }
 
     /**
      * Back from a game: the "Preparing shaders" screen carried the music on (and maybe into the next piece) and left a

@@ -144,7 +144,7 @@ final class StorageHub {
         }
 
         if (!above) {
-            StatFs fs = new StatFs(a.getFilesDir().getPath());
+            StatFs fs = new StatFs(Store.root(a).getPath());
             long free = fs.getAvailableBytes(), total = fs.getTotalBytes();
             LinearLayout device = Kit.column(a.ui);
             device.setBackground(new Plate(Plate.CARD));

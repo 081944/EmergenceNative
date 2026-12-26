@@ -333,7 +333,7 @@ final class TitleUpdateFlow {
     static java.io.File imports(android.content.Context app, Games.Game g) {
         java.io.File home = Games.home(app, g);
         java.io.File parent = home == null ? null : home.getParentFile();
-        return parent == null ? new java.io.File(app.getFilesDir(), "import/" + g.id) : new java.io.File(parent, "import/" + g.id);
+        return parent == null ? new java.io.File(Store.files(app), "import/" + g.id) : new java.io.File(parent, "import/" + g.id);
     }
 
     static void copy(android.content.Context app, Uri from, java.io.File dir, String name) throws java.io.IOException {

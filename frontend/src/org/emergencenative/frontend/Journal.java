@@ -33,7 +33,7 @@ final class Journal {
     static synchronized void open(Context c) {
         if (app != null) return;
         app = c.getApplicationContext();
-        File dir = app.getExternalFilesDir("logs");
+        File dir = Store.logs(app);
         if (dir != null) file = new File(dir, "launcher.log");
         note("start", "version " + version() + ", android " + android.os.Build.VERSION.RELEASE + ", " + memory());
         exits();

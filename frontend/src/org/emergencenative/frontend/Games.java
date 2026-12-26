@@ -299,13 +299,22 @@ final class Games {
 
     private static final java.util.Set<String> measuring = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
+    /**
+     * A remembered size or time, whichever number type it came back as: the settings file in Games/GearsOfWar3
+     * (Store) restores what it holds, and a count small enough for an int is still a count.
+     */
+    private static long kept(android.content.SharedPreferences p, String key, long missing) {
+        Object v = p.getAll().get(key);
+        return v instanceof Number ? ((Number) v).longValue() : missing;
+    }
+
     /** Fills in the remembered sizes and starts a fresh count when there is none or it is older than five minutes. */
     private static void measured(final Context c, final Game g, Status s) {
         final android.content.SharedPreferences p = Prefs.get(c);
-        s.gameBytes = p.getLong("size." + g.id + ".game", -1);
-        s.saveBytes = p.getLong("size." + g.id + ".saves", -1);
-        s.cacheBytes = p.getLong("size." + g.id + ".cache", -1);
-        long at = p.getLong("size." + g.id + ".at", 0), now = System.currentTimeMillis();
+        s.gameBytes = kept(p, "size." + g.id + ".game", -1);
+        s.saveBytes = kept(p, "size." + g.id + ".saves", -1);
+        s.cacheBytes = kept(p, "size." + g.id + ".cache", -1);
+        long at = kept(p, "size." + g.id + ".at", 0), now = System.currentTimeMillis();
         if ((s.gameBytes >= 0 && now - at < 300_000 && now >= at) || !measuring.add(g.id)) return;
         final java.io.File home = home(c, g);
         Thread t = new Thread(() -> {
@@ -365,30 +374,24 @@ final class Games {
     }
 
     /**
-     * The folder all game data lives under (each game's working copy, import/, logs, saves): this app's own folder
-     * on the device, or on the microSD card when the player chose it (Prefs.GAME_STORAGE). Needs no permission
-     * either way. A card that is out falls back to the device; the games on it come back when it is in again.
+     * The folder all game data lives under (each game's working copy, import/, logs, saves): shared storage's
+     * Games/GearsOfWar3, so the player can see, copy and back the games up like every other port on the handheld
+     * (Store). The microSD card is no longer offered: there is one root, and it is the device's own storage.
      */
     static java.io.File base(Context c) {
-        java.io.File[] all = c.getExternalFilesDirs(null);
-        int want = Prefs.get(c).getInt(Prefs.GAME_STORAGE, 0);
-        if (want > 0 && want < all.length && all[want] != null
-                && android.os.Environment.MEDIA_MOUNTED.equals(android.os.Environment.getExternalStorageState(all[want]))) return all[want];
-        return c.getExternalFilesDir(null);
+        return Store.root(c);
     }
 
-    /** The microSD card's folder for this app, or null when no card is in. */
+    /** The microSD card's folder for this app: not offered any more (one root, on the device), so always null. */
     static java.io.File card(Context c) {
-        java.io.File[] all = c.getExternalFilesDirs(null);
-        return all.length > 1 && all[1] != null && android.os.Environment.MEDIA_MOUNTED.equals(android.os.Environment.getExternalStorageState(all[1])) ? all[1] : null;
+        return null;
     }
 
-    /** Whether any game has been installed (in either place): the storage choice is fixed from then on. */
+    /** Whether any game has been installed: the storage choice is fixed from then on. */
     static boolean anyInstalled(Context c) {
-        for (java.io.File root : c.getExternalFilesDirs(null)) {
-            if (root == null) continue;
-            for (Game g : ALL) if (new java.io.File(root, g.id + "/game").isDirectory()) return true;
-        }
+        java.io.File root = Store.root(c);
+        if (root == null) return false;
+        for (Game g : ALL) if (new java.io.File(root, g.id + "/game").isDirectory()) return true;
         return false;
     }
 

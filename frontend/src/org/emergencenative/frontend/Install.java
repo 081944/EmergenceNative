@@ -270,7 +270,7 @@ final class Install {
             freed += wipe(new java.io.File(ext, g.id + "/en_hashes.txt"));   // belongs to the game files (edited config bundles)
             freed += wipe(new java.io.File(ext, "import/" + g.id));
         }
-        freed += wipe(new java.io.File(app.getFilesDir(), "art/" + g.id));
+        freed += wipe(new java.io.File(Store.files(app), "art/" + g.id));
         GameArt.trim();
         GameArt.load(app);
         Games.forgetSizes(app, g);
@@ -317,7 +317,7 @@ final class Install {
      * killer, 2026-12-06, mid-copy from a microSD card) never ran its own clean-up, so its staging folders (up to a
      * whole game) stay on storage. They are renamed aside here at once (fast, so a new install cannot trip over
      * them) and deleted on a background thread. A swap cut off halfway (old folder moved aside, new one not yet in
-     * place) is put back. Both storage places are looked at, device and microSD card.
+     * place) is put back. One storage place is looked at now: the Games folder every game lives in (Store).
      */
     static void sweepLeftovers(Context c) {
         if (swept) return;
@@ -325,7 +325,7 @@ final class Install {
         Job j = job;
         if (j != null && j.running()) return;
         final java.util.List<java.io.File> trash = new java.util.ArrayList<>();
-        for (java.io.File ext : c.getExternalFilesDirs(null)) {
+        for (java.io.File ext : new java.io.File[]{Games.base(c)}) {
             if (ext == null) continue;
             for (Games.Game g : Games.ALL) {
                 java.io.File root = new java.io.File(ext, g.id);
