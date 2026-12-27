@@ -13,9 +13,15 @@ import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.zip.CRC32;
 
 /**
@@ -32,6 +38,12 @@ import java.util.zip.CRC32;
  * of the update). Both are built beside the old ones as game.installing and update.installing
  * and swapped in at the end, so a working copy that was there before stays usable until the
  * new one is complete. The player's files are only read.
+ *
+ * The disc carries a list of its own files with an MD5 for each. Every file is compared with it while it is
+ * copied. Gears of War checks some start-up files itself and stops with a disc error when one has other contents;
+ * which ones is read from the player's own default.xex. Such a file, and any file cut short, stops the install and is
+ * named, unless it belongs to one language. That one, and any other file with other contents, only gives a warning at
+ * the end: players use translated and patched copies that play. Without a readable list the install goes on unchecked.
  *
  * The file facts below (sizes and SHA-256) identify the files the game code in this build was
  * made from; they are facts about the files, not the files.
@@ -86,6 +98,22 @@ public final class Gow1InstallCore {
             this.file = file;
             this.size = size;
             this.crc = crc;
+        }
+    }
+
+    /** The disc's list of its own files. One line each: size, two numbers, path from a folder beside the game's, MD5. */
+    static final String DISC_LIST = "WarGame/Xbox360TOC.txt";
+    private static final java.util.regex.Pattern DISC_LINE =
+            java.util.regex.Pattern.compile("(\\d{1,18}) \\d+ \\d+ \\.\\.\\\\(.+) ([0-9a-fA-F]{32})");
+
+    /** What the disc's list says about one file. */
+    private static final class Listed {
+        final long size;
+        final String md5;
+
+        Listed(long size, String md5) {
+            this.size = size;
+            this.md5 = md5;
         }
     }
 
@@ -181,6 +209,25 @@ public final class Gow1InstallCore {
             throw new InstallProblem("no_space", String.format(Locale.US, "Not enough free space: the game needs %.1f GB and %.1f GB "
                     + "is free.", (total + HEADROOM) / 1e9, free / 1e9), String.format(Locale.US, "%.1f", (total + HEADROOM) / 1e9), String.format(Locale.US, "%.1f", free / 1e9));
 
+        // Sizes cost nothing to compare, so a file cut short is found before anything is copied. A listed file that
+        // is not there is no fault by itself: a good disc lists a few that were never on it.
+        Map<String, Listed> listed = readDiscList(source, disc, sink);
+        for (Entry e : disc) {
+            Listed want = listed.get(e.path.toLowerCase(Locale.ROOT));
+            if (want != null && e.size >= 0 && e.size < want.size) throw badDiscFile(e, sink, e.size + " bytes, listed " + want.size);
+        }
+        Set<String> startFiles = new HashSet<>(), languageFiles = new HashSet<>();
+        if (!listed.isEmpty()) {
+            try {
+                startFiles = startFiles(readAll(source.open(xex), XEX_BYTES));
+                languageFiles = languageFiles(startFiles);
+            } catch (IOException | RuntimeException e) {
+                sink.note("install check", "gow1: the files the game checks itself could not be read (" + e.getClass().getSimpleName() + "): differences only warn");
+            }
+        }
+        List<String> differ = new ArrayList<>();
+        boolean onlyLanguage = true;
+
         // ---- 1: copy ----
         wipe(gameNew);
         wipe(updateNew);
@@ -189,8 +236,13 @@ public final class Gow1InstallCore {
         byte[] buffer = new byte[1 << 20];
         long done = 0, last = 0;
         int files = 0;
+        // The MD5 is made on a second thread while this one writes the same bytes, so the copy does not wait for both.
+        ExecutorService hasher = Executors.newSingleThreadExecutor();
+        try {
         for (Entry e : disc) {
             if (sink.cancelled()) return;
+            Listed want = listed.get(e.path.toLowerCase(Locale.ROOT));
+            MessageDigest md5 = want == null ? null : md5();
             File out = new File(gameNew, e.path);
             File parent = out.getParentFile();
             if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("cannot create " + parent);
@@ -199,8 +251,14 @@ public final class Gow1InstallCore {
             try (InputStream in = source.open(e); FileOutputStream o = new FileOutputStream(out)) {
                 long unsynced = 0;
                 for (int n; (n = in.read(buffer)) > 0; ) {
-                    o.write(buffer, 0, n);
-                    crc.update(buffer, 0, n);
+                    final int length = n;
+                    Future<?> hashing = md5 == null ? null : hasher.submit(() -> md5.update(buffer, 0, length));
+                    try {
+                        o.write(buffer, 0, n);
+                        crc.update(buffer, 0, n);
+                    } finally {
+                        if (hashing != null) hashing.get();   // the buffer is free again only when both are through with it
+                    }
                     size += n;
                     done += n;
                     // To storage and out of memory as it goes (PageCache: the low-memory killer, 2026-12-06).
@@ -217,8 +275,18 @@ public final class Gow1InstallCore {
             }
             if (size != e.size)
                 throw new InstallProblem("copy_read", "A file changed or could not be read completely while copying: " + e.path, e.path);
+            if (md5 != null && !want.md5.equalsIgnoreCase(hex(md5.digest()))) {
+                String path = e.path.toLowerCase(Locale.ROOT);
+                boolean language = languageFiles.contains(path);
+                if (startFiles.contains(path) && !language) throw badDiscFile(e, sink, "contents differ from the disc's list");
+                differ.add(name(e.path));
+                onlyLanguage &= language;
+            }
             copied.add(new Copied(out, size, crc.getValue()));
             files++;
+        }
+        } finally {
+            hasher.shutdown();
         }
         sink.report(COPY, total, total, files, disc.size(), null);
 
@@ -310,6 +378,16 @@ public final class Gow1InstallCore {
         // The marker names the update package this disc needs (each pressing has its own), for the launcher's "Add title
         // update" screen.
         else try (FileOutputStream o = new FileOutputStream(waiting)) { o.write(TU_NAME.getBytes(java.nio.charset.StandardCharsets.US_ASCII)); }
+        if (!differ.isEmpty()) {
+            sink.note("disc files differ", "gow1: " + differ.size() + ": " + String.join(", ", differ.subList(0, Math.min(5, differ.size()))));
+            String first = differ.get(0), count = String.valueOf(differ.size());
+            if (onlyLanguage) sink.warn("disc_language_differs", "Files of one or more languages differ from the disc's own list (" + count + " in all, the "
+                    + "first is " + first + "). The game may stop with a disc error when one of those languages is used. To replace it, remove the "
+                    + "game (your saves can stay) and set it up again from a fresh copy of your disc.", first, count);
+            else sink.warn("disc_files_differ", "Some files of this copy differ from the disc's own list (" + count + " in all, the first is "
+                    + first + "). The game may stop or misbehave where they are used. To replace it, remove the "
+                    + "game (your saves can stay) and set it up again from a fresh copy of your disc.", first, count);
+        }
         sink.report(FINISH, 1, 1, 0, 0, null);
     }
 
@@ -425,6 +503,79 @@ public final class Gow1InstallCore {
     }
 
     // ---- helpers ----
+
+    /** The disc's own list by lower-case path; empty, with a line in the journal, when it is missing or makes no sense. */
+    private static Map<String, Listed> readDiscList(Tree source, List<Entry> disc, InstallSink sink) {
+        Map<String, Listed> listed = new HashMap<>();
+        Entry list = null;
+        for (Entry e : disc) if (e.path.equalsIgnoreCase(DISC_LIST)) list = e;
+        String why = "not there";
+        if (list != null) {
+            why = "no entry in it could be read";
+            try {
+                String text = new String(readAll(source.open(list), 4 << 20), java.nio.charset.StandardCharsets.ISO_8859_1);
+                for (String line : text.split("[\\r\\n]+")) {
+                    java.util.regex.Matcher m = DISC_LINE.matcher(line.trim());
+                    if (m.matches()) listed.put(m.group(2).replace('\\', '/').toLowerCase(Locale.ROOT), new Listed(Long.parseLong(m.group(1)), m.group(3)));
+                }
+            } catch (IOException | RuntimeException e) {
+                listed.clear();
+                why = "not readable (" + e.getClass().getSimpleName() + ")";
+            }
+        }
+        if (listed.isEmpty()) sink.note("install unchecked", "gow1: the disc's file list: " + why);
+        return listed;
+    }
+
+    /**
+     * The files Gears of War checks itself at start-up, by lower-case path: the resource "HashSec" of its executable,
+     * for each file a path from a folder beside the game's, a zero and a SHA-1. Only the paths are used.
+     */
+    static Set<String> startFiles(byte[] xex) throws IOException {
+        byte[] list = AchievementCatalog.readResource(xex, "HashSec");
+        if (list == null) throw new IOException("no list in the executable");
+        Set<String> out = new HashSet<>();
+        for (int at = 0; at + 3 < list.length && list[at] == '.' && list[at + 1] == '.' && list[at + 2] == '\\'; ) {
+            int end = at;
+            while (end < list.length && list[end] != 0) end++;
+            if (end + 21 > list.length) throw new IOException("the list ends early");
+            out.add(new String(list, at + 3, end - at - 3, java.nio.charset.StandardCharsets.ISO_8859_1).replace('\\', '/').toLowerCase(Locale.ROOT));
+            at = end + 21;
+        }
+        if (out.isEmpty()) throw new IOException("the list is empty");
+        return out;
+    }
+
+    /**
+     * Those of {@link #startFiles} that belong to one language, English included. The languages are the endings of the
+     * "Coalesced" files; a package of one language ends in "_" and the same three letters.
+     */
+    static Set<String> languageFiles(Set<String> startFiles) {
+        Set<String> codes = new HashSet<>(), out = new HashSet<>();
+        for (String path : startFiles) {
+            String leaf = name(path);
+            if (leaf.matches("coalesced\\.[a-z]{3}") && !leaf.endsWith(".ini")) { codes.add(leaf.substring(10)); out.add(path); }
+        }
+        for (String path : startFiles)
+            if (path.matches(".*_[a-z]{3}\\.xxx") && codes.contains(path.substring(path.length() - 7, path.length() - 4))) out.add(path);
+        return out;
+    }
+
+    /** A file of the player's copy that is not what the disc's list says. The journal gets the file's own name, not its folder. */
+    private static InstallProblem badDiscFile(Entry e, InstallSink sink, String how) {
+        sink.note("disc file bad", "gow1: " + name(e.path) + ", " + how);
+        return new InstallProblem("disc_file_bad", "Some of the game's files are damaged or have been changed (first one found: " + name(e.path)
+                + "). Emergence Native needs an unmodified copy of the disc. Make a fresh copy of your disc, then choose it again under Set up.",
+                name(e.path));
+    }
+
+    private static MessageDigest md5() {
+        try {
+            return MessageDigest.getInstance("MD5");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     private static boolean isUpdateName(String path) {
         return name(path).toUpperCase(Locale.ROOT).startsWith("TU_16L61UL");

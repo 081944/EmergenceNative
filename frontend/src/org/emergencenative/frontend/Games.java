@@ -20,7 +20,7 @@ import android.content.pm.PackageManager;
  * (org.emergencenative.gowN/.GameActivity) is opened when present, and the interface never calls it an app.
  */
 final class Games {
-    enum State { COMING, DISABLED, UNKNOWN, NEEDS_SETUP, IMPORTING, READY, RUNNING, ERROR }
+    enum State { CHECKING, COMING, DISABLED, UNKNOWN, NEEDS_SETUP, IMPORTING, READY, RUNNING, ERROR }
 
     static final class Game {
         final String id, title, tagline;
@@ -50,6 +50,8 @@ final class Games {
         }
         /** Installed without its title update, which can be added later; it cannot be played until then. */
         boolean needsUpdate;
+        int installed;   // Walkthrough: 0 absent, 1 waiting for the update, 2 complete, even before the code arrives.
+        final java.util.Set<String> addons = new java.util.HashSet<>();
         String note, version, problem;
         float progress = -1;
         long gameBytes = -1, saveBytes = -1, cacheBytes = -1;
@@ -59,16 +61,28 @@ final class Games {
         boolean fetching, fetchUpdate;
         /** Its code is not on the device and cannot be fetched right now: no connection (offline), or no answer. */
         boolean noCode, offline;
+        /**
+         * Being got ready for its install (AutoSetup.preparing: its title update checked, or the game unpacked from an
+         * archive first, which takes minutes). prepWord is what that is doing ("Unzipping"); prepKnown says the
+         * progress is a real share of it.
+         */
+        boolean preparing, prepKnown;
+        String prepWord;
+        /** Found, and the launcher installs it by itself once the install before it is done (AutoSetup.inLine). */
+        boolean queued;
 
         String label() {
+            if (state == State.CHECKING) return T.t("Checking...");
             if (fetching) return fetchUpdate ? T.t("Downloading update") : T.t("Downloading");
             if (noCode) return offline ? T.t("Needs internet to download") : T.t("Download server not reachable");
             if (state == State.COMING && download >= 0) return T.t("Ready to download");
             switch (state) {
                 case READY: return T.t("Ready to open");
                 case RUNNING: return T.t("Running");
-                case NEEDS_SETUP: return needsUpdate ? T.t("Needs its title update") : T.t("Needs your game files");
-                case IMPORTING: return progress >= 0 ? T.t("Installing · ") + Math.round(progress * 100) + "%" : T.t("Installing");
+                case NEEDS_SETUP: return needsUpdate ? T.t("Needs its title update") : queued ? T.t("Next in line") : T.t("Needs your game files");
+                case IMPORTING:
+                    if (preparing) return prepKnown ? prepWord + " · " + Math.round(progress * 100) + "%" : prepWord;
+                    return progress >= 0 ? T.t("Installing · ") + Math.round(progress * 100) + "%" : T.t("Installing");
                 case ERROR: return T.t("Needs attention");
                 case UNKNOWN: return T.t("Available");
                 case DISABLED: return T.t("Turned off in Android");
@@ -87,6 +101,7 @@ final class Games {
         }
         boolean busy() { return fetching || state == State.RUNNING || state == State.IMPORTING; }
         String action() {
+            if (state == State.CHECKING) return T.t("Checking...");
             if (fetching) return fetchUpdate ? T.t("Downloading update") : T.t("Downloading");
             if (noCode) return T.t("Try again");
             if (state == State.COMING && download >= 0) return T.t("Download");
@@ -122,64 +137,142 @@ final class Games {
 
     Games(Context c, String demo) { app = c.getApplicationContext(); this.demo = demo; }
 
-    /**
-     * One look serves a moment. A single section change asked each game's status nine times (the page, the upper
-     * screen's scene, the stage), each time reading pack files and asking Android what is running: about a tenth
-     * of a second on the main thread before the first frame, the "comes in slow" of 2026-12-06. Anything that
-     * changes a game's state calls forget().
-     */
-    private final java.util.HashMap<String, Status> recent = new java.util.HashMap<>();
+    // Only the main thread owns these snapshots. A slow card must never hold up a redraw or the progress clock.
+    private final java.util.HashMap<Game, Status> recent = new java.util.HashMap<>();
     private long recentAt;
-    private static final long RECENT_MS = 500;
+    private boolean reading, again;
+    private int revision;
 
-    synchronized void forget() { recent.clear(); }
+    boolean checking() { return demo == null && recent.isEmpty(); }
+
+    /** A new storage choice (all games) or a finished install/removal supersedes a read already under way. */
+    void filesChanged(Game g) {
+        revision++;
+        if (g == null) recent.clear(); else recent.remove(g);
+        forget();
+    }
+
+    void forget() {
+        if (demo != null) return;
+        if (reading) { again = true; return; }
+        reading = true;
+        int at = revision;
+        new Thread(() -> {
+            Status[] next = new Status[ALL.length];
+            for (int i = 0; i < ALL.length; i++) {
+                Game g = ALL[i];
+                if (Install.running(g) != null || AutoSetup.preparing == g) continue;
+                next[i] = read(g);
+            }
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> publish(next, at));
+        }, "game-status").start();
+    }
+
+    private void publish(Status[] next, int at) {
+        reading = false;
+        MainActivity a = MainActivity.live;
+        if (a == null || a.games != this || a.isFinishing()) return;
+        if (at != revision) { again = false; forget(); return; }
+        boolean changed = false;
+        for (int i = 0; i < ALL.length; i++) {
+            Game g = ALL[i];
+            Status s = next[i];
+            if (s == null || Install.running(g) != null || AutoSetup.preparing == g) continue;
+            // These two queues belong to the interface thread.
+            if (s.state == State.NEEDS_SETUP && !s.needsUpdate && AutoSetup.inLine(g)) {
+                s.queued = true;
+                s.note = T.t("Found on this device. It installs by itself when the one before it is done.");
+            }
+            s.fetching = s.state != State.RUNNING && AutoPacks.fetching(g.id);
+            Status old = recent.put(g, s);
+            if (old == null || old.state != s.state || old.needsUpdate != s.needsUpdate || old.queued != s.queued
+                    || old.fetching != s.fetching || old.fetchUpdate != s.fetchUpdate || old.download != s.download
+                    || old.offline != s.offline || old.noCode != s.noCode || !old.stage.equals(s.stage)
+                    || old.gameBytes != s.gameBytes || old.saveBytes != s.saveBytes || old.cacheBytes != s.cacheBytes
+                    || !java.util.Objects.equals(old.version, s.version)) changed = true;
+        }
+        recentAt = android.os.SystemClock.uptimeMillis();
+        if (again) { again = false; forget(); }
+        if (changed) { a.refreshSoon(); Shortcuts.publish(a); }
+    }
 
     Status status(Game g) {
-        long now = android.os.SystemClock.uptimeMillis();
-        synchronized (this) {
-            if (now - recentAt > RECENT_MS) { recent.clear(); recentAt = now; }
-            Status had = recent.get(g.id);
-            if (had != null) return had;
-        }
-        Status s = status1(g);
-        synchronized (this) { recent.put(g.id, s); }
-        return s;
-    }
-
-    private Status status1(Game g) {
-        Status s = status0(g);
-        // Its code is on the way by itself (AutoPacks): that is what the card and the button say.
-        if (demo == null && s.state != State.RUNNING && s.state != State.IMPORTING && AutoPacks.fetching(g.id)) {
-            s.fetching = true;
-            s.fetchUpdate = Packs.installed(app, "game", g.id) > 0;
-        }
-        return s;
-    }
-
-    private Status status0(Game g) {
         if (demo != null) return fixture(g);
-        Status s = new Status();
         Install.Job job = Install.running(g);
         if (job != null && !job.preview) {
+            Status s = new Status();
             s.state = State.IMPORTING; s.progress = job.now.fraction();
             s.note = T.t("Installing. You can look around; keep Emergence Native open.");
             return s;
         }
-        Intent in = launch(g);
+        // Being got ready for its install: unpacked from a zip or 7z (minutes for a whole game), or its title update
+        // checked. The card went on saying "Needs your game files" with a Set up button all that time, and setting
+        // it up answered "Another install is running" (a player, 2026-12-25: "yet I'm not to my knowledge"). It
+        // says what is being done and how far along it is.
+        if (AutoSetup.preparing == g) {
+            Status s = new Status();
+            long d = AutoSetup.prepDone, t = AutoSetup.prepTotal;
+            String stage = AutoSetup.prepStage;
+            s.state = State.IMPORTING; s.preparing = true;
+            s.prepKnown = t > 0;
+            s.progress = t > 0 ? Math.max(0f, Math.min(1f, d / (float) t)) : 0f;
+            s.prepWord = stage == null ? T.t("Starting") : stage.split("  ·  ")[0];
+            s.note = T.t("Emergence Native is getting your copy ready. The install starts by itself when that is done. Keep the app open.");
+            return s;
+        }
+        // The report worker can take its own reading without sharing the screen's cache.
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return read(g);
+        Status had = recent.get(g);
+        if (!reading && (had == null || android.os.SystemClock.uptimeMillis() - recentAt > 2000)) forget();
+        if (had != null) return had;
+        Status s = new Status();
+        s.state = State.CHECKING;
+        s.note = T.t("Checking...");
+        return s;
+    }
+
+    private Status read(Game g) {
+        try {
+            Intent in = launch(g);
+            Status s = status0(g, in);
+            s.fetchUpdate = Packs.installed(app, "game", g.id) > 0;
+            // The walkthrough checks these every half second, even during a card-to-card copy.
+            if (s.installed > 0 && Prefs.get(app).getBoolean(Prefs.RAAM_LOOK, false)) {
+                java.io.File root = home(app, g);
+                for (Addons.Addon x : Addons.list(g)) if (Addons.installed(root, g, x.id)) s.addons.add(x.id);
+            }
+            return s;
+        } catch (RuntimeException e) {
+            Status s = new Status();
+            s.state = State.ERROR;
+            s.problem = s.note = T.t("The device's storage is not available right now. Try again in a moment.");
+            return s;
+        }
+    }
+
+    /** Worker only, also taken afresh for the exact intent we are about to start. */
+    Status status0(Game g, Intent in) {
+        Status s = new Status();
+        boolean hosted = HOST.equals(in.getComponent().getClassName());
+        boolean running = hosted && hostedRunning(app, g);
+        java.io.File home = hosted ? new java.io.File(in.getStringExtra("game_root")) : home(app, g);
+        if (home != null && new java.io.File(home, "game/default.xex").isFile()) {
+            boolean waiting = waitsForUpdate(home) || (hosted && !running && updateGone(g, home));
+            s.installed = waiting ? 1 : 2;
+        }
         PackageManager pm = app.getPackageManager();
         if (in.getComponent().getPackageName().equals(app.getPackageName())) {
             s.embedded = true; s.experimental = true;
-            if (HOST.equals(in.getComponent().getClassName())) {
+            if (hosted) {
                 // Runs inside this app from its packs: what is known is known here, with nothing to ask anyone.
-                java.io.File home = home(app, g);
                 s.stage = Packs.installedStage(app, "game", g.id);
-                if (hostedRunning(app, g)) { s.state = State.RUNNING; s.note = T.t("In play. Progress is kept at each checkpoint."); }
-                else if (home != null && new java.io.File(home, "game/default.xex").isFile() && waitsForUpdate(home)) {
+                if (running) { s.state = State.RUNNING; s.note = T.t("In play. Progress is kept at each checkpoint."); }
+                else if (s.installed == 1) {
                     s.state = State.NEEDS_SETUP; s.needsUpdate = true;
                     Install.TitleUpdate tu = Install.titleUpdate(g);
                     s.note = tu == null ? T.t("The game is installed. Add its title update to play.")
                             : T.t("Installed and ready. Add ") + tu.name + T.t(" to play.");
-                } else if (home != null && new java.io.File(home, "game/default.xex").isFile()) {
+                } else if (s.installed == 2) {
                     s.state = State.READY;
                     s.note = "release".equals(s.stage) ? T.t("Ready to play.") : T.t("Ready to play. Campaign performance is still being improved.");
                 } else { s.state = State.NEEDS_SETUP; s.note = T.t("Point Emergence Native at your own copy of the game to continue."); }
@@ -359,8 +452,23 @@ final class Games {
         return false;
     }
 
-    /** The game's own folder on shared app storage: game/, update/, user/, achievements/, cache/, logs/, saves-in/. */
-    /** Left by the install code when the game went in without its title update (InstallCore.NEEDS_TU). */
+    /**
+     * An installed game whose title update patch has gone (deleted or cleaned away after the install): without it the
+     * game runs the bare disc code, which this build is not made for, and crashes far from the cause (a Poco F3,
+     * Gears of War, 2026-12-13: "no function registered" inside the update's code). Put back the install's own
+     * waiting-for-update marker, so the card says Add title update and the update-only install puts the patch back.
+     */
+    private static boolean updateGone(Game g, java.io.File home) {
+        if (Install.titleUpdate(g) == null || new java.io.File(home, "game/default.xexp").isFile()) return false;
+        if (Install.running(g) != null) return false;
+        try {
+            if (new java.io.File(home, "needs_title_update").createNewFile())
+                Journal.note("title update", g.id + ": game/default.xexp is missing; the game waits for its title update again");
+        } catch (java.io.IOException | RuntimeException ignored) {}
+        return true;   // Still unsafe to start if the card would not take the marker.
+    }
+
+    /** Worker only. InstallCore leaves this marker when the game went in without its title update. */
     static boolean waitsForUpdate(java.io.File home) { return new java.io.File(home, "needs_title_update").isFile(); }
 
     /** The update package file the installed game waits for, as its install code wrote it into the marker; or null. */
@@ -421,8 +529,10 @@ final class Games {
      * (host/android, own process) loads the libraries from the pack folders; the driver pack is optional.
      */
     static Intent hosted(Context c, Game g) {
-        java.io.File game = Packs.current(c, "game", g.id), home = home(c, g);
-        if (game == null || home == null) return null;
+        java.io.File game = Packs.current(c, "game", g.id);
+        if (game == null) return null;
+        java.io.File home = home(c, g);
+        if (home == null) return null;
         java.io.File runtime = needed(c, game, "runtime"), driver = needed(c, game, "driver");
         if (runtime == null) return null;
         Intent in = new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName(c.getPackageName(), HOST));
@@ -437,14 +547,24 @@ final class Games {
         in.putExtra("en.driver_choice", use);
         in.putExtra(EXTRA_LANGUAGE, language(c, g));
         in.putExtra(Graphics.EXTRA, Graphics.effective(c));
+        int frameRate = FrameRates.chosen(c, g.id);
+        if (frameRate != 30) in.putExtra(org.emergencenative.host.FrameRate.EXTRA, String.valueOf(frameRate));
         // Motion blur in cutscenes, only when the player chose it (off everywhere by default, 2026-12-04).
         if (Prefs.get(c).getBoolean(Prefs.CINEMATIC_BLUR, false)) in.putExtra("en.cinematic_blur", "1");
+        // Bot teammates in Horde, per game, only when the player chose them (Settings > In game).
+        if (Prefs.get(c).getBoolean(Prefs.HORDE_BOTS + g.id, false)) in.putExtra("en.horde_bots", "1");
         // How the 16:9 picture meets a screen of another shape: fit, zoom or stretch (Settings > Picture).
         in.putExtra("en.screen_fit", Prefs.screenFit(c));
+        // Every controller plays as player 1, unless the player turned on split-screen (Settings > Playing).
+        in.putExtra("en.split_pads", Prefs.get(c).getBoolean(Prefs.SPLIT_PADS, false) ? "1" : "0");
+        TouchSettings.launchExtras(c, in);
         // Gyro aim, only when the player switched it on (off by default) and the device has a gyroscope.
         String gyro = Prefs.gyroAim(c);
         if (!"off".equals(gyro) && org.libsdl.app.GyroAim.available(c))
             in.putExtra("en.gyro_aim", gyro).putExtra("en.gyro_gain", String.valueOf(Prefs.gyroGain(c)));
+        // The player's own quick keys (Settings > In game > Quick keys); without the extra the game uses the standard ones.
+        String quick = Prefs.get(c).getString(Prefs.QUICK_KEYS, null);
+        if (quick != null) in.putExtra(org.emergencenative.host.QuickBinds.EXTRA, quick);
         // Gears of War 2's lower render scale, only when the player chose it (never picked automatically).
         if (g.id.equals("gow2")) in.putExtra("en.render_scale", Prefs.get(c).getBoolean(Prefs.GOW2_FAST, false) ? "71" : "100");   // 71: the sharpest scale at which the scene fits one EDRAM tile (72 needs two)
         String name = Prefs.cleanName(Prefs.get(c).getString(Prefs.PLAYER_NAME, ""));

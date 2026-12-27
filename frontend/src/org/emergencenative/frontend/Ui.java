@@ -89,6 +89,35 @@ final class Ui {
         if (rate >= 60) v.postInvalidateOnAnimation(); else v.postInvalidateDelayed(1000 / Math.max(15, rate));
     }
     static int dp(float v) { return Math.round(v * density); }
+
+    // ---- interface size ----
+    // The launcher is drawn for a handheld: about 400 dp on the screen's short side. A tablet has two and a half times
+    // that, and the same cards and menus sat small in a sea of room (owner, 2026-12-26). Everything in the launcher is
+    // measured in dp and sp, so one factor on the screen's density makes all of it larger together: Auto picks the
+    // factor from the short side, and Settings > Look can fix it. Only the launcher's own window is sized this way; a
+    // running game, its touch controls and a second screen keep their own measures.
+    static final float[] SIZES = {0f, 1f, 1.2f, 1.4f, 1.6f, 1.8f};
+    /** The short side the launcher is drawn for, and the largest factor Auto will choose. */
+    private static final float DRAWN_FOR_DP = 560f, AUTO_MOST = 1.8f;
+
+    /** The factor for this screen: the player's choice, or one that leaves the short side at about DRAWN_FOR_DP. */
+    static float interfaceScale(Context base) {
+        int pick = Prefs.get(base).getInt(Prefs.INTERFACE_SIZE, 0);
+        if (pick > 0 && pick < SIZES.length) return SIZES[pick];
+        android.util.DisplayMetrics m = base.getResources().getDisplayMetrics();
+        float shortDp = Math.min(m.widthPixels, m.heightPixels) / m.density;
+        if (shortDp <= DRAWN_FOR_DP) return 1f;
+        return Math.min(AUTO_MOST, Math.round(shortDp / DRAWN_FOR_DP * 20f) / 20f);   // in steps of 5%
+    }
+
+    /** The context an activity of the launcher is built on: the same screen, with its density times the factor. */
+    static Context sized(Context base) {
+        float k = interfaceScale(base);
+        if (Math.abs(k - 1f) < 0.01f) return base;
+        android.content.res.Configuration c = new android.content.res.Configuration(base.getResources().getConfiguration());
+        c.densityDpi = Math.round(c.densityDpi * k);
+        return base.createConfigurationContext(c);
+    }
     static float dpf(float v) { return v * density; }
     static long ms(long v) { return still ? 0 : v; }
 
@@ -237,7 +266,7 @@ final class Ui {
     }
 
     /** Width of a line drawn with {@link #drawDisplay}. */
-    static float measureDisplay(String s, android.text.TextPaint p) {
+    static float measureDisplay(String s, android.graphics.Paint p) {
         if (p.getTypeface() != DISPLAY) return p.measureText(s);
         if (!locustHas(s)) { p.setTypeface(DISPLAY_PLAIN); float plainWidth = p.measureText(s); p.setTypeface(DISPLAY); return plainWidth; }
         float w = 0;
@@ -253,7 +282,7 @@ final class Ui {
     }
 
     /** Draws one line in the display face, with the punctuation that face lacks taken from the plain one. */
-    static void drawDisplay(android.graphics.Canvas c, String s, float x, float baseline, android.text.TextPaint p) {
+    static void drawDisplay(android.graphics.Canvas c, String s, float x, float baseline, android.graphics.Paint p) {
         if (p.getTypeface() != DISPLAY) { c.drawText(s, x, baseline, p); return; }
         if (!locustHas(s)) { p.setTypeface(DISPLAY_PLAIN); c.drawText(s, x, baseline, p); p.setTypeface(DISPLAY); return; }
         Typeface face = p.getTypeface();

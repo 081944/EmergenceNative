@@ -163,11 +163,6 @@ final class InstallScreen extends Screens.Screen {
         return tu == null ? T.t("its title update") : tu.name + " (" + tu.file + ")";
     }
 
-    private boolean waiting() {
-        java.io.File home = Games.home(a, g);
-        return home != null && Games.waitsForUpdate(home);
-    }
-
     private void tick() {
         if (!ticking) return;
         job.tick();
@@ -188,7 +183,7 @@ final class InstallScreen extends Screens.Screen {
         else if (counted) detail.setText(String.format(Locale.US, T.t("%,d of %,d files   ·   %s of %s   ·   %s"),
                 p.filesDone, p.filesTotal, gb(p.bytesDone), gb(p.bytesTotal),
                 a.dual ? speed.getText() : p.item == null ? "" : p.item));
-        else detail.setText(job.done ? (waiting() ? T.t("Your game is installed and ready to go. To play, it needs ") + tuName() + T.t(". Locate and provide your own copy, then choose Add title update on the game.") : T.t("Everything is in place.")) : job.stopped ? T.t("The install was stopped.")
+        else detail.setText(job.done ? (job.needsUpdate ? T.t("Your game is installed and ready to go. To play, it needs ") + tuName() + T.t(". Locate and provide your own copy, then choose Add title update on the game.") : T.t("Everything is in place.")) : job.stopped ? T.t("The install was stopped.")
                 : job.preview ? T.t("This is a preview. Nothing is being read or copied.") : T.t("Keep Emergence Native open until this is done."));
 
         if (p.stage != shown || !running) { shown = p.stage; rows(p.stage, running); }
@@ -200,8 +195,9 @@ final class InstallScreen extends Screens.Screen {
         root.setKeepScreenOn(false);
         if (job.done) {
             a.breach.erupt();
-            hero.stage(T.t("Ready to open"), Ui.OK);
+            hero.stage(job.needsUpdate ? T.t("Needs its title update") : T.t("Ready to open"), job.needsUpdate ? Ui.WARN : Ui.OK);
             if (job.preview) act(T.t("Done"), Plate.PRIMARY, v -> a.back());
+            else if (job.needsUpdate) act(T.t("Add title update"), Plate.PRIMARY, v -> { a.back(); TitleUpdateFlow.addLater(a, g); });
             else act(T.t("Play now"), Plate.PRIMARY, v -> { a.back(); a.launch(g); });
         } else {
             hero.stage(job.error != null ? T.t("Needs attention") : T.t("Install stopped"), job.error != null ? Ui.ERR : Ui.MUTED);

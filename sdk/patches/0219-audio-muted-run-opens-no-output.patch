@@ -1,0 +1,170 @@
+Subject: Audio: a muted run opens no output device; no ramp from full gain on the first period
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series)
+Provenance: Original Emergence Native change, 2026-12-24. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: The owner heard a game through the PC during a test run started with --apu.mute=true (a
+ run of another project's runtime; in this one the only output is the SDL stream fed by the mix,
+ which the mute silences, and nothing writes the setting at run time). To make a muted run silent
+ by construction on every system: while apu.mute is set no output device is open, so the system
+ has no audio stream or session for the process. The mix keeps running on the module's own clock
+ (the existing no-driver path), so the game's streams are consumed as before. Turning the mute off
+ at run time opens the output; turning it on while the output plays ramps to silence as before
+ and closes the output after 0.5 s of silence. The first period now starts at its target gain
+ (it ramped from 1.0, so a muted start could give one ~5 ms fade of its first sound). Log lines:
+ "EN audio: apu.mute is set, so no audio output is opened ...", "... muted, the audio output is
+ closed", "... no longer muted, opening the audio output". Only the PC test tools set apu.mute;
+ the launcher does not, so players' runs are unchanged. The unit test "mute silences what reaches
+ the device" becomes "a muted start opens no output and still plays the streams", and a test for
+ the live close is added (not run here: the catch2 submodule is not checked out).
+diff --git a/src/apu/audio_system.cpp b/src/apu/audio_system.cpp
+index eb0f756..f42a6ce 100644
+--- a/src/apu/audio_system.cpp
++++ b/src/apu/audio_system.cpp
+@@ -37,6 +37,9 @@ constexpr auto kStallReset = std::chrono::milliseconds(300);
+ // played again) moves the output to the fallback at once, on any device: detection, no model list.
+ constexpr auto kSteadyRun = std::chrono::seconds(5);
+ constexpr u32 kLossesBeforeFallback = 1;
++// EN (SDK 0219): how long a live mute plays silence (after its one-period ramp) before the output
++// closes.
++constexpr auto kMuteClose = std::chrono::milliseconds(500);
+ 
+ struct QueuedFrame {
+   std::array<f32, rex::apu::kAudioFrameSamples> samples;
+@@ -98,7 +101,7 @@ struct AudioSystem::State {
+   f32 guard_peak = 0.0f;
+   u64 guard_not_finite = 0;
+   bool guard_muted = false;
+-  f32 master_applied = 1.0f;
++  f32 master_applied = -1.0f;  // below any gain: the first period starts at its target, no ramp
+   bool device_open = false;
+   bool reopen_failed = false;
+   u32 reopen_wait = 0;
+@@ -278,6 +281,9 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+     s.guard_muted = muted;
+     const f32 master_target = muted ? 0.0f : static_cast<f32>(settings_.gain.Get());
+     f32 constant_gain = master_target;
++    if (s.master_applied < 0.0f) {
++      s.master_applied = master_target;
++    }
+     if (s.master_applied != master_target) {
+       RampGain(s.planar.data(), rex::apu::kAudioChannelSamples, s.master_applied, master_target);
+       constant_gain = 1.0f;
+@@ -363,7 +369,14 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+     });
+   };
+ 
+-  if (s.driver) {
++  // EN (SDK 0219): while apu.mute is set, no output device is open, so nothing can reach the
++  // system's audio (Windows has no audio session for the process). The mix still runs on this
++  // module's own clock, as with no driver, and the output opens when the mute is turned off.
++  const bool muted_at_start = settings_.mute.Get();
++  if (muted_at_start && s.driver) {
++    REXAPU_INFO("EN audio: apu.mute is set, so no audio output is opened while it stays set");
++  }
++  if (s.driver && !muted_at_start) {
+     if (auto opened = s.driver->OpenDevice(rex::apu::kAudioFrameChannels, make_fill())) {
+       s.channels = *opened;
+       s.device_open = true;
+@@ -376,6 +389,8 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+   s.thread = std::thread([this, make_fill] {
+     State& s = *state_;
+     auto next = Clock::now() + kPeriod;
++    bool closed_for_mute = false;
++    Clock::time_point muted_since{};  // while the output plays muted: since when
+     for (;;) {
+       const bool pulled = s.driver && s.device_open;
+       {
+@@ -385,7 +400,25 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+           break;
+         }
+       }
+-      if (pulled) {
++      const bool mute_now = settings_.mute.Get();
++      if (!pulled || !mute_now) {
++        muted_since = {};
++      } else if (muted_since == Clock::time_point{}) {
++        muted_since = Clock::now();
++      }
++      if (pulled && mute_now && Clock::now() - muted_since >= kMuteClose) {
++        // Muted while the output plays (a live setting): the mix has ramped to silence, and after
++        // kMuteClose of it the output closes, so the system has nothing more to play.
++        s.driver->CloseDevice();
++        s.device_open = false;
++        s.channels = 2;
++        s.reopen_wait = 0;
++        s.last_fill_ns = 0;
++        s.stall_ms = 0;
++        closed_for_mute = true;
++        REXAPU_INFO("EN audio: muted, the audio output is closed");
++        next = Clock::now() + kPeriod;
++      } else if (pulled) {
+         if (s.driver->IsDeviceLost()) {
+           REXAPU_WARN("the audio device was lost");
+           s.driver->CloseDevice();
+@@ -424,7 +457,13 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+           std::lock_guard lock(s.mix_mutex);
+           s.mix_period(s.channels.load());
+         }
+-        if (s.driver) {
++        if (s.driver && settings_.mute.Get()) {
++          // Muted: the output stays closed (see above).
++        } else if (s.driver) {
++          if (closed_for_mute) {
++            closed_for_mute = false;
++            REXAPU_INFO("EN audio: no longer muted, opening the audio output");
++          }
+           if (s.reopen_wait > 0) {
+             --s.reopen_wait;
+           } else if (auto opened =
+diff --git a/tests/unit/apu/audio_system_test.cpp b/tests/unit/apu/audio_system_test.cpp
+index 9f8a1dd..d099509 100644
+--- a/tests/unit/apu/audio_system_test.cpp
++++ b/tests/unit/apu/audio_system_test.cpp
+@@ -258,18 +258,39 @@ REX_TEST_CASE("a stream is credited with no driver", "[apu]") {
+   });
+ }
+ 
+-REX_TEST_CASE("mute silences what reaches the device", "[apu]") {
++REX_TEST_CASE("a muted start opens no output and still plays the streams", "[apu]") {
+   Run({{"apu.driver", "fake"}, {"apu.mute", "true"}}, [](rex::apu::IAudioSystem& audio) {
+-    auto stream = audio.OpenStream([] {});
++    std::atomic<int> played{0};
++    auto stream = audio.OpenStream([&played] { ++played; });
+     REQUIRE(stream);
+     Feeder feeder(audio, *stream, Constant(0.25f));
+-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 12; }));
++    // The streams keep being consumed on the module's own clock, as the game's audio needs.
++    CHECK(WaitFor([&] { return played >= 12; }));
++    CHECK(g_device.opens == 0);
++    CHECK(g_device.GetBlockCount() == 0);
++
++    // Unmuted: the output opens and plays the mix.
++    REQUIRE(audio.GetSettings().mute.Set(false));
++    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
++    CHECK(g_device.opens >= 1);
+     const auto blocks = g_device.Take();
+-    for (size_t i = 2; i < blocks.size(); ++i) {
+-      for (rex::f32 sample : blocks[i]) {
+-        CHECK(sample == 0.0f);
+-      }
+-    }
++    CHECK(Peak(blocks.back(), 6, 0) > 0.2f);
++    audio.CloseStream(*stream);
++  });
++}
++
++REX_TEST_CASE("a live mute closes the output after it has played silence", "[apu]") {
++  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
++    auto stream = audio.OpenStream([] {});
++    REQUIRE(stream);
++    Feeder feeder(audio, *stream, Constant(0.25f));
++    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
++    REQUIRE(audio.GetSettings().mute.Set(true));
++    std::this_thread::sleep_for(std::chrono::milliseconds(900));
++    (void)g_device.Take();
++    std::this_thread::sleep_for(std::chrono::milliseconds(200));
++    CHECK(g_device.closes >= 1);
++    CHECK(g_device.GetBlockCount() == 0);
+     audio.CloseStream(*stream);
+   });
+ }

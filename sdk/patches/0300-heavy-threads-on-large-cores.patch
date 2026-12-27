@@ -1,0 +1,142 @@
+Subject: EN_BIG_CORES: which cores the heavy threads run on, and keeping them on the large ones
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0299)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: Gears 2 "Free Parking" on a tablet with four large and four small cores: frames of 45 ms with 31 ms of GPU
+ work, the command thread and the guest's render thread at 92 and 95 % of a core each, the small cores at 1.6 to 1.9
+ GHz and the fastest core at its lowest clock. It looks as if one of the two runs on a small core; nothing showed it.
+ EN_BIG_CORES=log writes "EN cores 5 s" (the cores the two threads were seen on). =1 also lets the command thread run
+ on the large cores only, =2 also guest threads above a quarter of a core. Off by default, and nothing is changed
+ where all cores are large. Not run yet.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 6206010..763bd99 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -476,6 +476,117 @@ bool EnReadTaskTicks(const std::string& path, u64& ticks, std::string* name) {
+ }
+ #endif
+ 
++#if REX_PLATFORM_LINUX
++// SDK 0300, EN_BIG_CORES. log: which CPU cluster the command thread and the busiest guest thread run
++// on, every 5 s. 1: that, and the command thread may only run on the large cores (highest clock at
++// least three quarters of the fastest core's). 2: also guest threads that use over a quarter of a core.
++// Where all cores are large, or none is known, nothing is changed. Called once a presented frame.
++void EnBigCoresFrame() {
++  static const int mode = [] {
++    const char* v = std::getenv("EN_BIG_CORES");
++    return !v ? 0 : !std::strcmp(v, "log") ? 1 : v[0] == '1' ? 2 : v[0] == '2' ? 3 : 0;
++  }();
++  if (!mode) return;
++  struct Guest {
++    std::string name;
++    u64 ticks = 0;
++    double load = 0.0;
++  };
++  static u32 max_khz[64] = {};
++  static cpu_set_t large;
++  static int cpus = 0, large_count = 0;
++  static u32 command_on[64] = {}, guest_on[64] = {};
++  static std::unordered_map<int, Guest> guests;
++  static int busiest = 0;
++  static u32 frames = 0;
++  static auto tick = std::chrono::steady_clock::now();
++  if (!cpus) {
++    CPU_ZERO(&large);
++    u32 top = 0;
++    for (; cpus < 64; ++cpus) {
++      max_khz[cpus] = EnReadKhz(std::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", cpus));
++      if (!max_khz[cpus]) break;
++      top = std::max(top, max_khz[cpus]);
++    }
++    for (int i = 0; i < cpus; ++i) {
++      if (u64(max_khz[i]) * 4 >= u64(top) * 3) {
++        CPU_SET(i, &large);
++        ++large_count;
++      }
++    }
++    REXGPU_INFO("EN cores: mode {}, {} of {} cores are large", mode - 1, large_count, cpus);
++    cpus = std::max(cpus, 1);
++  }
++  const bool narrow = large_count > 0 && large_count < cpus;
++  const int cpu = sched_getcpu();
++  if (cpu >= 0 && cpu < 64) ++command_on[cpu];
++  if (busiest && (frames & 3) == 0) {
++    char b[512];
++    if (EnReadSmall(std::format("/proc/self/task/{}/stat", busiest), b, sizeof(b))) {
++      if (const char* p = std::strrchr(b, ')')) {
++        ++p;
++        for (int field = 2; field < 39 && *p; ++p) {
++          if (*p == ' ') ++field;  // field 39: the core it last ran on
++        }
++        const int on = std::atoi(p);
++        if (on >= 0 && on < 64) ++guest_on[on];
++      }
++    }
++  }
++  ++frames;
++  const auto now = std::chrono::steady_clock::now();
++  const double seconds = std::chrono::duration<double>(now - tick).count();
++  if (seconds < 5.0) return;
++  tick = now;
++  const auto shares = [](const u32* counts) {
++    std::string text;
++    u32 all = 0;
++    for (int i = 0; i < 64; ++i) all += counts[i];
++    for (int i = 0; i < cpus && all; ++i) {
++      if (counts[i]) text += std::format("{}{}:{}%", text.empty() ? "" : " ", i, counts[i] * 100 / all);
++    }
++    return text.empty() ? std::string("-") : text;
++  };
++  const std::string guest_name = busiest ? guests[busiest].name : "-";
++  // Loads of the last 5 s, and with them the threads that are kept on the large cores.
++  const double tick_rate = static_cast<double>(sysconf(_SC_CLK_TCK));
++  int best = 0;
++  int kept = 0;
++  std::unordered_map<int, Guest> seen;
++  if (DIR* d = opendir("/proc/self/task")) {
++    while (dirent* e = readdir(d)) {
++      const int tid = std::atoi(e->d_name);
++      Guest g;
++      if (tid <= 0 || !EnReadTaskTicks(std::format("/proc/self/task/{}/stat", tid), g.ticks, &g.name) ||
++          g.name.find("XThread") == std::string::npos) {
++        continue;
++      }
++      const auto old = guests.find(tid);
++      if (old != guests.end() && g.ticks >= old->second.ticks) {
++        g.load = double(g.ticks - old->second.ticks) / tick_rate / seconds;
++      }
++      if (mode == 3 && narrow && g.load > 0.25) {
++        kept += sched_setaffinity(tid, sizeof(large), &large) == 0;
++      }
++      if (g.load > 0.0 && (!best || g.load > seen[best].load)) best = tid;
++      seen[tid] = std::move(g);
++    }
++    closedir(d);
++  }
++  if (mode >= 2 && narrow) {
++    // Again each time: a visit to the background can undo it.
++    kept += sched_setaffinity(0, sizeof(large), &large) == 0;
++  }
++  REXGPU_INFO("EN cores 5 s: command thread on {}; {} on {}; busiest guest thread now at {:.0f}%, {} kept on "
++              "large cores", shares(command_on), guest_name, shares(guest_on),
++              best ? seen[best].load * 100.0 : 0.0, kept);
++  std::fill(std::begin(command_on), std::end(command_on), 0u);
++  std::fill(std::begin(guest_on), std::end(guest_on), 0u);
++  guests = std::move(seen);
++  busiest = best;
++}
++#endif
++
+ void EnDeviceStatsStart(EnDeviceStats& s) {
+   s.started = true;
+   s.minute_start = std::chrono::steady_clock::now();
+@@ -3752,6 +3863,9 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+       static_cast<u32>(rex::perf::GetFrameEvents().draws.load(std::memory_order_relaxed)));
+ 
+   {
++#if REX_PLATFORM_LINUX
++    EnBigCoresFrame();  // SDK 0300
++#endif
+     // Hitch log: what happened since the last presented frame, when that was long ago.
+     static std::chrono::steady_clock::time_point last_present{};
+     const auto now = std::chrono::steady_clock::now();

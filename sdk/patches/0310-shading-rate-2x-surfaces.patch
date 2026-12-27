@@ -1,0 +1,91 @@
+Subject: EN_SHADING_RATE also for 2x multisampled surfaces; the log says what the device offers
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0309)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: 0235 left multisampled surfaces alone. Gears of War 1 and 2 draw their scene 2x multisampled, so on the Mali
+ tablet the switch hardly touched them and two Gears 2 runs said nothing about it. The device names 4 as its largest
+ sample count for coarser shading. Only with EN_SHADING_RATE=2x1 or 2x2; EN_SHADING_RATE_2X=0 gives 0235's behaviour.
+ The count of pipelines is logged every 25 and says how many are 2x.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index a100585..0ccc183 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -4966,8 +4966,8 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+   pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+   pipeline_create_info.pNext = use_dynamic_rendering ? &pipeline_rendering_create_info : nullptr;
+   // SDK 0235, EN_SHADING_RATE=2x1 or 2x2 (default off): one pixel shader run for a block of that
+-  // size, for surfaces of the 3D scene only: depth tested, writing colour, single sample, without
+-  // discarded pixels. Edges stay as sharp as before; full-screen passes, menus and the HUD have no
++  // size, for surfaces of the 3D scene only: depth tested, writing colour, without discarded pixels,
++  // single sample or (SDK 0310) 2x multisampled, as Gears of War 1 and 2 draw their scene. Edges stay as sharp as before; full-screen passes, menus and the HUD have no
+   // depth test and are left alone. Fixed in the pipeline, not set at draw time (ARM r44 was
+   // reported black with the draw-time form). Not combined with linked pipeline parts: those are
+   // kept by shader and do not know the rate.
+@@ -4986,11 +4986,18 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+     }
+     return rate;
+   }();
++  // SDK 0310: EN_SHADING_RATE_2X=0 leaves the 2x multisampled surfaces alone, as before.
++  static const bool en_shading_rate_2x = [] {
++    const char* const v = std::getenv("EN_SHADING_RATE_2X");
++    return !v || v[0] != '0';
++  }();
+   VkPipelineFragmentShadingRateStateCreateInfoKHR en_rate_state = {};
+   if (en_shading_rate.width > 1 && creation_arguments.pixel_shader && !creating_placeholder &&
+       depth_stencil_state.depthTestEnable &&
+       depth_stencil_state.depthCompareOp != VK_COMPARE_OP_ALWAYS &&
+-      multisample_state.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT &&
++      (multisample_state.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT ||
++       (en_shading_rate_2x && multisample_state.rasterizationSamples == VK_SAMPLE_COUNT_2_BIT &&
++        !multisample_state.pNext && !multisample_state.sampleShadingEnable)) &&
+       !creation_arguments.pixel_shader->GetShader().DoesKillPixels() &&
+       std::any_of(std::begin(color_blend_attachments), std::end(color_blend_attachments),
+                   [](const VkPipelineColorBlendAttachmentState& a) { return a.colorWriteMask != 0; })) {
+@@ -5001,9 +5008,13 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+     en_rate_state.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+     en_rate_state.combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+     pipeline_create_info.pNext = &en_rate_state;
+-    static std::atomic<u32> en_rate_pipelines{0};
+-    if (const u32 n = en_rate_pipelines.fetch_add(1) + 1; n == 1 || n % 200 == 0) {
+-      REXGPU_INFO("EN shading rate: {} pipelines made with it", n);
++    static std::atomic<u32> en_rate_pipelines{0}, en_rate_pipelines_2x{0};
++    if (multisample_state.rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) {
++      en_rate_pipelines_2x.fetch_add(1);
++    }
++    if (const u32 n = en_rate_pipelines.fetch_add(1) + 1; n == 1 || n % 25 == 0) {
++      REXGPU_INFO("EN shading rate: {} pipelines made with it, {} of them 2x multisampled", n,
++                  en_rate_pipelines_2x.load());
+     }
+   }
+   pipeline_create_info.flags = 0;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index ab288af..32050b5 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -1086,6 +1086,26 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+ 
+   if (ext_KHR_fragment_shading_rate) {
+     REX_VK_FEATURE_2(features_khr_fragment_shading_rate, pipelineFragmentShadingRate)
++    // SDK 0310: which block sizes the device has at which sample counts (a rate it lacks is drawn finer).
++    if (const auto en_get_rates = reinterpret_cast<PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR>(
++            ifn.vkGetInstanceProcAddr(vulkan_instance->GetInstance(),
++                                      "vkGetPhysicalDeviceFragmentShadingRatesKHR"))) {
++      VkPhysicalDeviceFragmentShadingRateKHR en_rates[16] = {};
++      for (auto& en_rate : en_rates) {
++        en_rate.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR;
++      }
++      u32 en_rate_count = u32(std::size(en_rates));
++      const VkResult en_result = en_get_rates(physical_device, &en_rate_count, en_rates);
++      std::string en_line;
++      if (en_result == VK_SUCCESS || en_result == VK_INCOMPLETE) {
++        for (u32 i = 0; i < en_rate_count; ++i) {
++          en_line += " " + std::to_string(en_rates[i].fragmentSize.width) + "x" +
++                     std::to_string(en_rates[i].fragmentSize.height) + " (sample counts mask " +
++                     std::to_string(u32(en_rates[i].sampleCounts)) + ")";
++        }
++      }
++      REXGPU_INFO("EN shading rate: the device offers{}", en_line.empty() ? " nothing" : en_line);
++    }
+   }
+ 
+   if (device->extensions_.ext_EXT_robustness2) {

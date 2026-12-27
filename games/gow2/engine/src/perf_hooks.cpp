@@ -49,13 +49,23 @@
 #include <thread>
 #include <unordered_map>
 
+#include <rex/logging/log_category.h>
 #include <rex/perf/frame_events.h>
 #include <rex/ppc/hook.h>
+#include <rex/settings_registry.h>
 
 REX_EXTERN(__imp__sub_829A6240);
 REX_EXTERN(__imp__sub_82991628);
 REX_EXTERN(__imp__sub_82992348);
 REX_EXTERN(__imp__sub_828170F0);
+REX_EXTERN(__imp__sub_8273E030);
+REX_EXTERN(__imp__sub_827C0F70);
+REX_EXTERN(__imp__sub_82362C20);
+REX_EXTERN(__imp__sub_82363D58);
+REX_EXTERN(__imp__sub_82363F10);
+REX_EXTERN(__imp__sub_82371830);
+REX_EXTERN(__imp__sub_82738B88);
+REX_EXTERN(__imp__sub_82739B58);
 
 namespace {
 
@@ -133,9 +143,36 @@ REX_HOOK_RAW(sub_829A6240) {
 }
 
 // One step of that wait.
+// EN_PACE_ALL_WAITS=1: the step is called from five more loops of the library (sub_829A5268, sub_829A5898,
+// sub_829A73D0, sub_829AB8E0, sub_829AC378: waits for a stretch of the command ring, for a resource, for
+// idle), and those spin on a full core. On the Mali tablet the first of them was half of the render
+// thread's time in Act 5 "Free Parking". Each loop notes the time it began at +20 of the record it
+// hands to the step, so a new record or time is a new wait: many short waits in a row are not taken
+// for a long one (see PaceWait). From Judgment's file (57350fd). Run on the Mali tablet only
+// (2026-12-26, Free Parking, one run each: 119 -> 127 frames per 5 s); on no other device.
+bool PaceAllWaits() {
+  static const bool on = [] {
+    const char* value = std::getenv("EN_PACE_ALL_WAITS");
+    return value && value[0] == '1';
+  }();
+  return on;
+}
 REX_HOOK_RAW(sub_82991628) {
   if (t_in_gpu_wait && WaitHooksEnabled()) {
     PaceWait(std::chrono::steady_clock::now() - t_gpu_wait_start);
+  } else if (PaceAllWaits() && WaitHooksEnabled()) {
+    thread_local uint32_t record = 0, began = 0;
+    thread_local std::chrono::steady_clock::time_point start{};
+    const uint32_t this_record = ctx.r3.u32;
+    uint32_t this_began;  // compared only, so its byte order does not matter
+    std::memcpy(&this_began, base + this_record + 20, sizeof(this_began));
+    const auto now = std::chrono::steady_clock::now();
+    if (this_record != record || this_began != began) {
+      record = this_record;
+      began = this_began;
+      start = now;
+    }
+    PaceWait(now - start);
   }
   __imp__sub_82991628(ctx, base);
 }
@@ -268,6 +305,69 @@ void PutGuestU32(uint8_t* base, uint32_t address, uint32_t value) {
   std::memcpy(base + address, &value, sizeof(value));
 }
 
+// Lights whose glare is scaled by how much of them is in view (sub_827C0F70 below). Ported 2026-12-25
+// from Gears 3 (7d71de5, games/gow3 perf_hooks.cpp). The rules against pop-in are wrong for these: an
+// object the game believes visible is tested again only now and then, and in every frame without a test
+// the game sets its share of the view to the largest value there is, so a light behind cover keeps
+// glowing whatever count it was answered with. A light gets its own last real result, zero included;
+// the game then tests it again every frame. OFF unless EN_GOW2_OCCLUSION_LIGHTS=1:
+// never exercised yet, and only a few Gears 2 levels have such lights (docs/GOW2_NOTES.md).
+struct LightState {
+  std::chrono::steady_clock::time_point drawn{};      // last time the game asked for its brightness
+  std::chrono::steady_clock::time_point result_at{};  // when `samples` was last answered from
+  uint32_t samples = 0;
+  uint64_t tag = 0;
+};
+std::mutex g_lights_mutex;
+std::unordered_map<uint64_t, LightState> g_lights;  // by view state and primitive
+std::atomic<size_t> g_lights_known{0};
+
+// Off while the reads are not answered here: in a waiting cutscene the game has the real results, and
+// what is remembered is from before it.
+bool LightRuleEnabled() {
+  static const bool on = [] {
+    const char* v = std::getenv("EN_GOW2_OCCLUSION_LIGHTS");
+    return v && v[0] && v[0] != '0';
+  }();
+  return on && OcclusionMode() == kOcclusionByObject &&
+         !(OcclusionWaitInCutscenes() && g_occlusion_cinematic.load(std::memory_order_relaxed));
+}
+
+uint64_t LightKey(uint32_t view_state, uint32_t primitive) {
+  return (static_cast<uint64_t>(view_state) << 32) | primitive;
+}
+
+// The count to answer a read with if the primitive is such a light; false if it is not one (or has not
+// been drawn for a while: the address may be another object's by now, and a light that is drawn again
+// is recognised again).
+bool LightAnswer(uint64_t key, uint64_t tag, uint32_t* samples, bool* known) {
+  if (!g_lights_known.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  std::lock_guard lock(g_lights_mutex);
+  auto it = g_lights.find(key);
+  if (it == g_lights.end()) {
+    return false;
+  }
+  LightState& light = it->second;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - light.drawn > std::chrono::seconds(10)) {
+    g_lights.erase(it);
+    g_lights_known.store(g_lights.size(), std::memory_order_relaxed);
+    return false;
+  }
+  light.tag = tag;
+  *known = rex::perf::OcclusionQueryLookup(tag, samples);
+  if (*known) {
+    light.samples = *samples;
+    light.result_at = now;
+  } else {
+    // The history table moved (results are kept by its entries): for a moment, what the light had.
+    *samples = now - light.result_at < std::chrono::milliseconds(250) ? light.samples : 0;
+  }
+  return true;
+}
+
 }  // namespace
 
 REX_HOOK_RAW(sub_828170F0) {
@@ -374,9 +474,28 @@ REX_HOOK_RAW(sub_828170F0) {
     static Clock::time_point changed = Clock::now(), checked{}, retry_at{};
     static int backoff_s = 6;
     static bool trial = false;
+    // Both limits below are for 30 fps: with the 40 or 60 option auto then never hides above 27 fps, and
+    // heavy views draw everything (Odin 3 at 60, 2026-12-25: on in 0% of campaign play, 44% of the answers
+    // "visible" for hidden objects). EN_GOW2_OCCLUSION_AUTO_RATE=1 (off by default; run on the PC
+    // 2026-12-26, NOT MEASURED on a device) makes them follow gpu.xenos.fps_cap when that is 40 or 60; at 30 nothing changes. A value
+    // given in _SLOW_US or _FAST_US always wins.
+    static const long frame_target_us = [] {
+      const char* on = std::getenv("EN_GOW2_OCCLUSION_AUTO_RATE");
+      if (!on || on[0] != '1') {
+        return 0L;  // the 30 fps limits
+      }
+      int cap = 0;
+      if (auto found = rex::GetSettingsRegistry().Find("gpu.xenos.fps_cap")) {
+        cap = std::atoi((*found)->GetText().c_str());
+      }
+      std::fprintf(stderr, "gow2 occlusion auto: cap %d, limits follow it: %s\n", cap,
+                   cap == 40 || cap == 60 ? "yes" : "no");
+      return cap == 40 || cap == 60 ? 1000000L / cap : 0L;
+    }();
     static const long slow_us = [] {
       const char* v = std::getenv("EN_GOW2_OCCLUSION_AUTO_SLOW_US");
-      return v ? std::atol(v) : 37000L;  // 27 fps (Gears 3's value)
+      // 37000: 27 fps (Gears 3's value); the same 11% over the target at 40 and 60 (27.75 and 18.5 ms).
+      return v ? std::atol(v) : frame_target_us ? frame_target_us * 111 / 100 : 37000L;
     }();
     const auto now = Clock::now();
     if (now - checked > std::chrono::milliseconds(100)) {
@@ -387,7 +506,7 @@ REX_HOOK_RAW(sub_828170F0) {
       slow_checks = frame_us > slow_us ? slow_checks + 1 : 0;
       static const long fast_us = [] {
         const char* v = std::getenv("EN_GOW2_OCCLUSION_AUTO_FAST_US");
-        return v ? std::atol(v) : 33700L;  // at the 30 fps cap
+        return v ? std::atol(v) : frame_target_us ? frame_target_us + 500 : 33700L;  // at the frame cap
       }();
       static int fast_checks = 0;
       fast_checks = frame_us <= fast_us ? fast_checks + 1 : 0;
@@ -420,7 +539,10 @@ REX_HOOK_RAW(sub_828170F0) {
                            (cinematic && OcclusionCutsceneMode() == 'v'));
   uint32_t samples = 0;
   int how = own ? 0 : 1;
-  bool known;
+  bool known = false;
+  // The view state and the primitive as sub_82730F70 looks the history up by.
+  const bool is_light = primitive_reader && LightRuleEnabled() &&
+                        LightAnswer(LightKey(ctx.r24.u32, ctx.r30.u32), tag, &samples, &known);
 #ifdef REX_PERF_OCCLUSION_TIMELY
   // Gears 2's default (2026-12-03, after the Thor and PC runs of that day): always hide as before, but
   // an object with a visible result in the last 3 s is not hidden by a late answer (the hold rule).
@@ -468,7 +590,9 @@ REX_HOOK_RAW(sub_828170F0) {
     rex::perf::OcclusionReturnGap(us);
     return us;
   }();
-  if (rules_apply && (max_age_us > 0 || hold_us > 0 || return_gap_us > 0 || OcclusionCutsceneMode() == 'v')) {
+  if (is_light) {
+    // Answered above.
+  } else if (rules_apply && (max_age_us > 0 || hold_us > 0 || return_gap_us > 0 || OcclusionCutsceneMode() == 'v')) {
     int64_t waited_us = 0;
     // The age limit only while there is headroom (2026-12-05): where auto has gone back to hiding
     // because the frame rate is not held, turning stale "hidden" answers into "visible" adds draws
@@ -501,13 +625,26 @@ REX_HOOK_RAW(sub_828170F0) {
     known = rex::perf::OcclusionQueryLookup(tag, &samples);
   }
 #else
-  known = rex::perf::OcclusionQueryLookup(tag, &samples);
+  if (!is_light) {
+    known = rex::perf::OcclusionQueryLookup(tag, &samples);
+  }
 #endif
-  if (!known) {
-    samples = 1000;  // not known yet: visible
+  if (is_light) {
+    how = known ? how : 2;
+  } else if (!known) {
+    // Not known yet: visible. EN_GOW2_OCCLUSION_UNKNOWN=<n> sets the count for the primitive reader. One
+    // sample (Judgment's rule, 25dd056) was tried for lights that shine through walls (2026-12-25, PC): it
+    // is not the cure, and later reads were wrongly answered "hidden" more often (65 against 4 in the same
+    // camera turn, two runs each), so 1000 stays.
+    static const uint32_t unknown_samples = [] {
+      const char* v = std::getenv("EN_GOW2_OCCLUSION_UNKNOWN");
+      const long n = v && v[0] ? std::strtol(v, nullptr, 10) : 1000;
+      return static_cast<uint32_t>(n > 0 ? n : 1000);
+    }();
+    samples = primitive_reader ? unknown_samples : 1000;
     how = 2;
   }
-  if (never_hide && samples == 0) {
+  if (never_hide && samples == 0 && !is_light) {
     samples = 1;
   }
   // Diagnosis only: EN_GOW2_OCCLUSION_TABLE=visible|hidden forces every answer to the table reader
@@ -527,6 +664,85 @@ REX_HOOK_RAW(sub_828170F0) {
 #endif
   PutGuestU32(base, out, samples);
   ctx.r3.u64 = 1;
+}
+
+namespace {
+// Diagnosis only: EN_GOW2_OCCLUSION_LIGHTS_LOG=1 writes a line when a light goes behind cover or comes out
+// (its real results), and every 5 s how many lights were asked for. It also runs with the rule off.
+bool LightLogEnabled() {
+  static const bool on = std::getenv("EN_GOW2_OCCLUSION_LIGHTS_LOG") != nullptr;
+  return on;
+}
+void LightLog(uint64_t key, bool known, uint32_t samples) {
+  if (!LightLogEnabled()) {
+    return;
+  }
+  static std::mutex mutex;
+  static std::unordered_map<uint64_t, int> last;  // 0 no result, 1 hidden, 2 visible
+  static uint32_t asked = 0, hidden = 0;
+  static auto window = std::chrono::steady_clock::now();
+  std::lock_guard lock(mutex);
+  const double at = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const int state = !known ? 0 : samples ? 2 : 1;
+  int& before = last[key];
+  if (state && before != state) {
+    std::fprintf(stderr, "gow2 light %.3f %08X %s -> %s (%u samples)\n", at, static_cast<uint32_t>(key),
+                 before == 0 ? "new" : before == 1 ? "hidden" : "visible", state == 1 ? "hidden" : "visible", samples);
+    before = state;
+  }
+  ++asked;
+  hidden += state == 1;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - window > std::chrono::seconds(5)) {
+    std::fprintf(stderr, "gow2 lights 5 s to %.3f: %u asked, %u of them hidden, %zu lights seen\n", at, asked, hidden,
+                 last.size());
+    std::fflush(stderr);
+    asked = hidden = 0;
+    window = now;
+  }
+}
+}  // namespace
+// The brightness of a light's glare: the primitive's share of the view (its history entry, +16) divided
+// by the light's own area on the screen, limited to 0..1 and faded by the game. [[r3 + 16] + 8] is the
+// primitive, [r4 + 4] the view state (its history table at +536). Being asked for here is what makes a
+// primitive a light for the reads above. While its last real result is zero the share is zero, not the
+// largest value the game assumes in frames without a test.
+REX_HOOK_RAW(sub_827C0F70) {
+  const bool rule = LightRuleEnabled();
+  if (rule || (LightLogEnabled() && OcclusionMode() == kOcclusionByObject)) {
+    const uint32_t info = GuestU32(base, ctx.r3.u32 + 16);
+    const uint32_t primitive = info ? GuestU32(base, info + 8) : 0;
+    const uint32_t view_state = GuestU32(base, ctx.r4.u32 + 4);
+    if (primitive && view_state) {
+      PPCContext call = ctx;
+      call.r3.u64 = view_state + 536;
+      call.r4.u64 = primitive;
+      __imp__sub_8273E030(call, base);
+      if (const uint32_t history = call.r3.u32) {
+        uint64_t tag = 0;
+        {
+          std::lock_guard lock(g_lights_mutex);
+          if (g_lights.size() > 4096) {
+            g_lights.clear();
+          }
+          LightState& light = g_lights[LightKey(view_state, primitive)];
+          light.drawn = std::chrono::steady_clock::now();
+          tag = light.tag;
+          g_lights_known.store(g_lights.size(), std::memory_order_relaxed);
+        }
+        if (!tag) {  // not read as a light yet: the primitive reader's tag for this entry
+          tag = (0x827310B0ull << 32) | (history + 4);
+        }
+        uint32_t samples = 0;
+        const bool known = rex::perf::OcclusionQueryLookup(tag, &samples);
+        LightLog(LightKey(view_state, primitive), known, samples);
+        if (rule && known && samples == 0) {
+          PutGuestU32(base, history + 16, 0);
+        }
+      }
+    }
+  }
+  __imp__sub_827C0F70(ctx, base);
 }
 
 extern "C" void en_gow2_set_wait_hooks(int enabled) {
@@ -584,6 +800,55 @@ std::atomic<bool> g_blur_cinematic{false};
 std::atomic<uint32_t> g_blur_game{2};  // the game's own value; 2 = not read yet
 std::once_flag g_blur_once;
 
+// The blur pass reads a texture that the screen buffers' object (0x8315ED80) keeps at +560. The game makes
+// it (sub_82738B88) only if the render thread's copy of the setting (the settings object + 536) is on when
+// the buffers are built, but picks the blur pass (sub_82371830) by the setting itself, which BlurTick
+// writes. Blur on without the texture reads guest address 8 (device crash, 2026-12-25; GOW2_NOTES.md).
+// So blur stays off while the texture is missing. Test switches, compiled out of the Android library:
+//   EN_GOW2_MOTION_BLUR_GUARD=0          leaves the guard out
+//   EN_GOW2_MOTION_BLUR_TEST=no-texture  builds the buffers without the texture
+//   EN_GOW2_MOTION_BLUR_TEST=command     sends one engine command before the buffers are built
+//   EN_GOW2_MOTION_BLUR_KEEP=0           lets the render thread's copy take our 0, as before 2026-12-25
+constexpr uint32_t kBlurCopy = 0x831598B8 + 536;
+constexpr uint32_t kScreenBuffers = 0x8315ED80;
+constexpr uint32_t kBlurTexture = kScreenBuffers + 560;
+
+bool BlurMayRun(uint8_t* base) {
+#ifndef __ANDROID__
+  static const bool guard = [] {
+    const char* v = std::getenv("EN_GOW2_MOTION_BLUR_GUARD");
+    return !(v && std::strcmp(v, "0") == 0);
+  }();
+  if (!guard) return true;
+#endif
+  return GuestU32(base, kBlurTexture) != 0;
+}
+
+/** True for the first 40 calls: these events are rare, and a report must not fill up with them. */
+bool BlurEventLogged() {
+  static std::atomic<int> count{0};
+  return count.load(std::memory_order_relaxed) < 40 && count.fetch_add(1, std::memory_order_relaxed) < 40;
+}
+
+/** "Kept off" can repeat every frame: three lines, counted apart so that they cannot use up the others. */
+void LogBlurKeptOff(uint8_t* base, const char* where) {
+  static std::atomic<int> count{0};
+  if (count.load(std::memory_order_relaxed) >= 3 || count.fetch_add(1, std::memory_order_relaxed) >= 3) return;
+  REXLOG_INFO("EN motion blur: kept off {}, its texture is missing (copy {})", where, GuestU32(base, kBlurCopy));
+}
+
+/** Logs each change of the render thread's copy and of the texture, whoever made it: the game makes the
+ *  texture only if the copy is on when the buffers are built, once, before the menu. */
+void BlurWatch(uint8_t* base) {
+  static std::atomic<uint32_t> last{0};  // bit 0: the copy is on, bit 1: the texture is there
+  const uint32_t now = (GuestU32(base, kBlurCopy) ? 1u : 0u) | (GuestU32(base, kBlurTexture) ? 2u : 0u);
+  if (last.load(std::memory_order_relaxed) == now) return;
+  const uint32_t before = last.exchange(now);
+  if (before != now && BlurEventLogged()) {
+    REXLOG_INFO("EN motion blur: now copy {}, texture {} (before: copy {}, texture {})", now & 1,
+                now & 2 ? "there" : "none", before & 1, before & 2 ? "there" : "none");
+  }
+}
 void BlurInit() {
   const char* v = std::getenv("EN_GOW2_MOTION_BLUR");
   // "off" (default since 2026-12-04), "play-off" (the game's blur in real cutscenes only: the launcher's
@@ -592,10 +857,14 @@ void BlurInit() {
   if (v && std::strcmp(v, "off") == 0) g_blur_mode = BlurMode::kOff;
   if (v && (std::strcmp(v, "play-off") == 0 || std::strcmp(v, "log") == 0)) g_blur_mode = BlurMode::kPlayOff;
   g_blur_log = v && std::strcmp(v, "log") == 0;
+  REXLOG_INFO("EN motion blur: option received \"{}\", so {}", v ? v : "(none)",
+              g_blur_mode == BlurMode::kGame ? "the game's own"
+              : g_blur_mode == BlurMode::kPlayOff ? "in cutscenes only" : "off");
 }
 
 void BlurTick(uint8_t* base) {
   std::call_once(g_blur_once, BlurInit);
+  BlurWatch(base);
   if (g_blur_mode == BlurMode::kGame) return;
   const uint32_t current = GuestU32(base, kBlurField);
   uint32_t game = g_blur_game.load(std::memory_order_relaxed);
@@ -607,7 +876,10 @@ void BlurTick(uint8_t* base) {
     if (g_blur_log) std::fprintf(stderr, "gow2 motion blur: game value %u found t=%.1f\n", game, CinematicSeconds());
   }
   const bool cinematic = g_blur_cinematic.load(std::memory_order_relaxed);
-  const uint32_t want = (g_blur_mode == BlurMode::kPlayOff && cinematic) ? game : 0;
+  const bool wanted = g_blur_mode == BlurMode::kPlayOff && cinematic;
+  const bool may_run = !wanted || BlurMayRun(base);
+  if (!may_run) LogBlurKeptOff(base, "in a cutscene");
+  const uint32_t want = (wanted && may_run) ? game : 0;
   if (current == want) return;
   PutGuestU32(base, kBlurField, want);
   if (g_blur_log) {
@@ -616,6 +888,142 @@ void BlurTick(uint8_t* base) {
   }
 }
 
+}  // namespace
+
+// The game's handler for the engine command SCALE (r4: the command, UTF-16). It applies the settings for every
+// other command that reaches it too, so any command in play or at the start copies the live settings.
+namespace {
+thread_local char t_command[24] = "";  // the first word of the command being handled, for the log
+
+void NoteCommand(uint8_t* base, uint32_t text) {
+  size_t n = 0;
+  for (; text && n + 1 < sizeof(t_command); ++n) {
+    const uint32_t at = text + static_cast<uint32_t>(n) * 2;
+    const uint32_t c = (GuestU32(base, at & ~3u) >> ((at & 2) ? 0 : 16)) & 0xFFFF;
+    if (c <= ' ') break;
+    t_command[n] = c < 127 ? static_cast<char>(c) : '?';
+  }
+  t_command[n] = 0;
+}
+
+/** The value of blur the render thread's copy takes: the game's own, never the 0 that BlurTick holds in the live
+ *  setting. With a 0 in the copy the screen buffers are built without the blur texture. */
+uint32_t BlurForCopy(uint32_t taken) {
+#ifndef __ANDROID__
+  static const bool keep = [] {  // EN_GOW2_MOTION_BLUR_KEEP=0: without this, to show the difference
+    const char* v = std::getenv("EN_GOW2_MOTION_BLUR_KEEP");
+    return !(v && std::strcmp(v, "0") == 0);
+  }();
+  if (!keep) return taken;
+#endif
+  const uint32_t game = g_blur_game.load(std::memory_order_relaxed);
+  return taken == 0 && g_blur_mode != BlurMode::kGame && game != 2 ? game : taken;
+}
+}  // namespace
+
+REX_HOOK_RAW(sub_82362C20) {
+  NoteCommand(base, ctx.r4.u32);
+  __imp__sub_82362C20(ctx, base);
+  t_command[0] = 0;
+}
+
+// The game refreshes the render thread's copy of its settings.
+REX_HOOK_RAW(sub_82363D58) {
+  if (BlurEventLogged()) {
+    REXLOG_INFO("EN motion blur: settings applied with blur {} (copy was {}), from {:08X}, command \"{}\"",
+                GuestU32(base, kBlurField), GuestU32(base, kBlurCopy), static_cast<uint32_t>(ctx.lr), t_command);
+  }
+  __imp__sub_82363D58(ctx, base);
+  // Without a render thread the game writes the copy itself, there and then.
+  if (!GuestU32(base, 0x831451A8)) {
+    const uint32_t copy = GuestU32(base, kBlurCopy), want = BlurForCopy(copy);
+    if (copy != want) PutGuestU32(base, kBlurCopy, want);
+  }
+}
+
+// The queued half of that: the render thread takes the values over (the first one, +8, is blur). Corrected here
+// and not in the live setting, which the render thread reads and writes at the same time.
+REX_HOOK_RAW(sub_82363F10) {
+  const uint32_t message = ctx.r3.u32, taken = GuestU32(base, message + 8), want = BlurForCopy(taken);
+  if (BlurEventLogged()) {
+    REXLOG_INFO("EN motion blur: render thread takes copy {} (sent {}, was {})", want, taken, GuestU32(base, kBlurCopy));
+  }
+  if (want != taken) PutGuestU32(base, message + 8, want);
+  __imp__sub_82363F10(ctx, base);
+}
+
+#ifndef __ANDROID__
+// Test only, EN_GOW2_MOTION_BLUR_TEST=command: one engine command on the game's thread, after BlurTick has set the
+// live setting to 0 and before the screen buffers are built. This function reads the gamepads there.
+REX_EXTERN(__imp__sub_8280A040);
+REX_HOOK_RAW(sub_8280A040) {
+  static const bool wanted = [] {
+    const char* v = std::getenv("EN_GOW2_MOTION_BLUR_TEST");
+    return v && std::strcmp(v, "command") == 0;
+  }();
+  static std::atomic<bool> sent{false};
+  if (wanted && !sent.load(std::memory_order_relaxed) && g_blur_game.load() != 2 && !GuestU32(base, kBlurField) &&
+      !GuestU32(base, kScreenBuffers + 28) && !sent.exchange(true)) {
+    REXLOG_INFO("EN motion blur: TEST sends one command before the screen buffers are built");
+    const auto saved = ctx;
+    ctx.r3.u64 = 0x831598B8;
+    ctx.r4.u64 = 0x820C0CC4;  // a word the game holds itself ("DynamicShadows"); not SCALE
+    ctx.r5.u64 = 0;           // where it would print; not used on this path
+    sub_82362C20(ctx, base);
+    ctx = saved;
+  }
+  __imp__sub_8280A040(ctx, base);
+}
+#endif
+
+// The screen buffers are released.
+REX_HOOK_RAW(sub_82739B58) {
+  if (ctx.r3.u32 == kScreenBuffers && GuestU32(base, kScreenBuffers + 28) && BlurEventLogged()) {
+    REXLOG_INFO("EN motion blur: screen buffers released, texture was {}",
+                GuestU32(base, kBlurTexture) ? "there" : "none");
+  }
+  __imp__sub_82739B58(ctx, base);
+}
+
+// The screen buffers are built.
+REX_HOOK_RAW(sub_82738B88) {
+  const uint32_t self = ctx.r3.u32;
+#ifndef __ANDROID__
+  if (self == kScreenBuffers) {
+    static const bool no_texture = [] {
+      const char* v = std::getenv("EN_GOW2_MOTION_BLUR_TEST");
+      return v && std::strcmp(v, "no-texture") == 0;
+    }();
+    if (no_texture) PutGuestU32(base, kBlurCopy, 0);
+  }
+#endif
+  // Copy 0 at the start: the game skipped the texture. Copy 1 and no texture: making it failed. The texture
+  // made just before it on the same path (+740, never skipped) tells a general failure from this one alone.
+  const uint32_t copy_before = GuestU32(base, kBlurCopy), setting = GuestU32(base, kBlurField);
+  __imp__sub_82738B88(ctx, base);
+  if (self == kScreenBuffers && GuestU32(base, self + 28) && BlurEventLogged()) {
+    REXLOG_INFO("EN motion blur: screen buffers {}x{} built with copy {} (after: {}), setting {}: texture {} at {:08X}, "
+                "the one before it {:08X}", GuestU32(base, self + 28), GuestU32(base, self + 32), copy_before,
+                GuestU32(base, kBlurCopy), setting, GuestU32(base, kBlurTexture) ? "made" : "MISSING",
+                GuestU32(base, kBlurTexture), GuestU32(base, self + 740));
+  }
+}
+
+// The game picks the blur version of the pass or the plain one. BlurTick alone is not enough: when the game
+// swaps its settings block (sub_82363F78, split screen) the setting is the game's own until the next wait.
+REX_HOOK_RAW(sub_82371830) {
+  const uint32_t setting = GuestU32(base, kBlurField);
+  const bool stop = setting != 0 && !BlurMayRun(base);
+  if (stop) {
+    PutGuestU32(base, kBlurField, 0);
+    LogBlurKeptOff(base, "where the pass is picked");
+  }
+  __imp__sub_82371830(ctx, base);
+  // Always put back: a 0 left here before BlurTick has read the game's own value would keep blur off for good.
+  if (stop) PutGuestU32(base, kBlurField, setting);
+}
+
+namespace {
 /** +1: a director instance was made; -1: it was terminated or destroyed. */
 void CinematicEvent(uint8_t* base, const char* what, uint32_t instance, int delta) {
   bool was, now;

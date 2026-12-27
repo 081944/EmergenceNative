@@ -11,8 +11,8 @@ recordings (the Thor after a sweep, the PC build after a play session) and puts 
   gow1_shader_seed.py take-pc <name>       copy the PC build's files to <name>
   gow1_shader_seed.py info <name>...       number of shaders and combinations
   gow1_shader_seed.py merge <out> <name>... union of several recordings
-  gow1_shader_seed.py push <name>          stop the game and install <name> on the Thor
-                                           (the Thor's current files are pulled first)
+  gow1_shader_seed.py push <name>          install <name> on the Thor (the Thor's current files are pulled first).
+                                           Needs "gow1_thor.py takeover" and refuses while any game runs
 
 Recordings live under private/work/gow1-shaders/<name>/ (they contain game shader code and are
 never committed). EN_ADB_SERIAL selects the device; only the existing ADB server is used.
@@ -40,7 +40,6 @@ PC_CACHE = R / "private/work/gow1-pc/cache/shaders/shareable"
 # gow1 folder, which the shell user can read and write.
 PKG = "org.emergencenative.frontend"
 DEVICE_DIR = f"/sdcard/Android/data/{PKG}/files/gow1/cache/shaders/shareable"
-STOP = f"pidof {PKG}:game && am start -n {PKG}/.MainActivity --es end 1 && sleep 3"
 XSH = "4D5307D5.xsh"
 XPSO = "4D5307D5.fbo.vk.xpso"
 XPSO_HEADER = 12
@@ -102,6 +101,18 @@ def merge(out_name, names):
         for record in p:
             pipelines.setdefault(record, None)
         print(f"{name}: {len(s)} shaders, {len(p)} combinations, {len(pipelines) - before} new")
+    # Drop combinations whose vertex or pixel shader is in none of the recordings. The engine's
+    # store can hold such records (its write thread can append a combination before the shader it
+    # uses, so a kill or a device loss in between leaves the record alone); a device loading one
+    # only logs "pixel_shader_not_found", but it should not ship. Vertex shader hash at byte 8,
+    # pixel shader hash at byte 24 (0 = none), checked against seed-20261219-players.
+    dead = [r for r in pipelines
+            if struct.unpack_from("<Q", r, 8)[0] not in shaders
+            or (struct.unpack_from("<Q", r, 24)[0] and struct.unpack_from("<Q", r, 24)[0] not in shaders)]
+    for record in dead:
+        del pipelines[record]
+        print(f"  dropped: vs={struct.unpack_from('<Q', record, 8)[0]:016X} "
+              f"ps={struct.unpack_from('<Q', record, 24)[0]:016X} (shader not recorded)")
     out = STORE / out_name
     out.mkdir(parents=True, exist_ok=True)
     (out / XSH).write_bytes(shader_header + b"".join(shaders.values()))
@@ -122,9 +133,13 @@ def pull(name):
 
 def push(name):
     import adb_client as a
-    serial = a.pick_device()
+    import gow1_thor
     source = folder(name)
-    a.stream(serial, f"shell:{STOP}")
+    serial = a.pick_device()
+    try:   # never ends a game (director's rule, 2026-12-25: it may be the owner's)
+        gow1_thor.check(serial, running=False)
+    except gow1_thor.Stop as stop:
+        raise SystemExit(f"STOP: {stop}")
     pull("before-push-" + time.strftime("%Y%m%d-%H%M%S"))
     for file in (XSH, XPSO):
         a.exec_in(serial, f"{AS_APP} 'mkdir -p {DEVICE_DIR} && cat > {DEVICE_DIR}/{file}'", source / file)

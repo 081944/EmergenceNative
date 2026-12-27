@@ -121,7 +121,7 @@ final class Journal {
                 if (x.getTimestamp() <= seen) continue;
                 newest = Math.max(newest, x.getTimestamp());
                 note("previous exit", new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date(x.getTimestamp())) + "  "
-                        + reason(x.getReason()) + (x.getDescription() == null ? "" : " (" + x.getDescription() + ")")
+                        + reason(x.getReason())
                         + ", was " + importance(x.getImportance()) + ", held " + (x.getPss() >> 10) + " MB (rss " + (x.getRss() >> 10) + " MB)");
             }
         } catch (RuntimeException ignored) { return; }

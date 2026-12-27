@@ -1,0 +1,512 @@
+Subject: EN_EXPORT_IN_COMPUTE: run on devices whose vertex shaders cannot write to memory (Mali)
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: ARM's drivers lack vertexPipelineStoresAndAtomics and fillModeNonSolid, and the renderer
+ refused such a device. Off when unset (nothing changes, such a device is still refused). With 1 it
+ is accepted: a vertex shader that writes to memory runs as a compute shader over the draw's guest
+ vertices before the draw (the translator's kMemExportCompute form, which nothing used until now;
+ group size 16 instead of 1), and line and point polygon modes are drawn solid. "test" takes both
+ features as missing on any device, to compare the two ways on one GPU; "none" does the same and leaves the exports out. The pipeline is compiled at
+ first use on the command thread and kept. Tessellated draws that export are left out and logged
+ once. Logs "EN export in compute: on" and, every 5 s, the dispatches and vertices.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index c7bd952..8de09a3 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -351,6 +351,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+ 
+   VkPhysicalDeviceFeatures supported_features = {};
+   ifn.vkGetPhysicalDeviceFeatures(physical_device, &supported_features);
++  const EnExportInCompute en_export_in_compute = GetEnExportInCompute();  // SDK 0226
++  if (en_export_in_compute == EnExportInCompute::kTest) {
++    supported_features.vertexPipelineStoresAndAtomics = VK_FALSE;
++    supported_features.fillModeNonSolid = VK_FALSE;
++  }
++  const bool en_require_fill_mode_non_solid = settings.require_fill_mode_non_solid.Get() &&
++                                              en_export_in_compute == EnExportInCompute::kOff;
+ 
+   if (with_gpu_emulation) {
+     if (!supported_features.independentBlend) {
+@@ -367,7 +374,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+           std::string_view{properties.deviceName});
+       return nullptr;
+     }
+-    if (!supported_features.vertexPipelineStoresAndAtomics) {
++    if (!supported_features.vertexPipelineStoresAndAtomics &&
++        en_export_in_compute == EnExportInCompute::kOff) {
+       REXUI_WARN(
+           "Vulkan device '{}' doesn't support vertexPipelineStoresAndAtomics, which "
+           "is required for Vulkan GPU emulation parity",
+@@ -381,7 +389,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+           std::string_view{properties.deviceName});
+       return nullptr;
+     }
+-    if (settings.require_fill_mode_non_solid.Get() && !supported_features.fillModeNonSolid) {
++    if (en_require_fill_mode_non_solid && !supported_features.fillModeNonSolid) {
+       REXUI_WARN(
+           "Vulkan device '{}' doesn't support fillModeNonSolid, but "
+           "vulkan.require_fill_mode_non_solid=true",
+@@ -392,7 +400,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+ 
+   auto device = std::make_unique<VulkanDevice>(Key{}, vulkan_instance, physical_device);
+   device->requires_geometry_shader_ = settings.require_geometry_shader.Get();
+-  device->requires_fill_mode_non_solid_ = settings.require_fill_mode_non_solid.Get();
++  device->requires_fill_mode_non_solid_ = en_require_fill_mode_non_solid;
+ 
+   const bool get_physical_device_properties2_supported =
+       vulkan_instance->GetExtensions().ext_1_1_KHR_get_physical_device_properties2;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+index d7b8d99..783a4d6 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -12,6 +12,8 @@
+ #pragma once
+ 
+ #include <bit>
++#include <cstdlib>
++#include <cstring>
+ #include <memory>
+ #include <mutex>
+ #include <vector>
+@@ -25,6 +27,26 @@ namespace rex {
+ namespace gpu {
+ namespace vulkan {
+ 
++/**
++ * SDK 0226, EN_EXPORT_IN_COMPUTE (unset: nothing changes). 1: a device without
++ * vertexPipelineStoresAndAtomics or fillModeNonSolid (ARM's Mali drivers) is accepted; a vertex
++ * shader that writes to memory runs as a compute shader before its draw, and line and point polygon
++ * modes are drawn solid. "test": both features are taken as missing on any device, to check that
++ * path where the usual one can be compared with it; "none": as "test", with the exports left out, to
++ * see what a scene needs them for.
++ */
++enum class EnExportInCompute { kOff, kWhenNeeded, kTest };
++inline EnExportInCompute GetEnExportInCompute() {
++  static const EnExportInCompute mode = [] {
++    const char* v = std::getenv("EN_EXPORT_IN_COMPUTE");
++    return !v ? EnExportInCompute::kOff
++              : !std::strcmp(v, "test") || !std::strcmp(v, "none") ? EnExportInCompute::kTest
++              : !std::strcmp(v, "1")    ? EnExportInCompute::kWhenNeeded
++                                        : EnExportInCompute::kOff;
++  }();
++  return mode;
++}
++
+ class VulkanDevice : public rex::NonCopyable {
+   struct Key {};
+ 
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+index a9b0aa8..9812407 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -1112,7 +1112,11 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
+                           : (is_tess_eval_shader ? spv::ExecutionModelTessellationEvaluation
+                                                  : spv::ExecutionModelVertex);
+     if (is_compute_shader) {
+-      builder_->addExecutionMode(function_main_, spv::ExecutionModeLocalSize, 1, 1, 1);
++      // SDK 0226: with a group of one, most of a GPU's lanes stay empty. The vertex index is
++      // GlobalInvocationID.x up to the dispatch limit times this size; what a last group has too
++      // many of is masked by the vertex count.
++      builder_->addExecutionMode(function_main_, spv::ExecutionModeLocalSize,
++                                 kMemExportComputeGroupSize, 1, 1);
+     } else if (is_tess_eval_shader) {
+       Modification shader_modification = GetSPIRVShaderModification();
+       switch (shader_modification.vertex.host_vertex_shader_type) {
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+index b6ba77e..b800a17 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -195,6 +195,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+ 
+   /** Dispatch size for the Vulkan vertex memexport compute fallback. */
+   static constexpr u32 kMemExportComputeDispatchX = 65535;
++  static constexpr u32 kMemExportComputeGroupSize = 16;  // SDK 0226
+   static constexpr u32 kMemExportComputeDispatchY = 65535;
+ 
+   /**
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 5d87f26..b8e5349 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -2325,7 +2325,14 @@ bool VulkanCommandProcessor::SetupContext() {
+                 "Vulkan fragmentStoresAndAtomics is required for GPU emulation and "
+                 "D3D12 parity, but unsupported by the selected device");
+   }
+-  if (!device_properties.vertexPipelineStoresAndAtomics) {
++  if (!device_properties.vertexPipelineStoresAndAtomics &&
++      gpu::vulkan::GetEnExportInCompute() != gpu::vulkan::EnExportInCompute::kOff) {
++    REXGPU_INFO("EN export in compute: on, vertex shaders that write to memory run as compute "
++                "shaders{}",
++                gpu::vulkan::GetEnExportInCompute() == gpu::vulkan::EnExportInCompute::kTest
++                    ? " (test: the features are only taken as missing)"
++                    : "");
++  } else if (!device_properties.vertexPipelineStoresAndAtomics) {
+     REXGPU_FAIL(false,
+                 "Vulkan vertexPipelineStoresAndAtomics is required for GPU emulation and "
+                 "D3D12 parity, but unsupported by the selected device");
+@@ -5662,8 +5669,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+   }
+   pipeline_cache_->AnalyzeShaderUCode(*vertex_shader);
+   bool memexport_used_vertex = vertex_shader->GetMemExportEMWritten() != 0;
++  // SDK 0226: the export runs as a dispatch, below.
++  const bool en_export_in_compute =
++      memexport_used_vertex && !device_properties.vertexPipelineStoresAndAtomics &&
++      gpu::vulkan::GetEnExportInCompute() != gpu::vulkan::EnExportInCompute::kOff;
+   if (memexport_used_vertex) {
+-    if (!device_properties.vertexPipelineStoresAndAtomics) {
++    if (!device_properties.vertexPipelineStoresAndAtomics && !en_export_in_compute) {
+       REXGPU_FAIL(false,
+                   "Vertex shader memexport draw encountered without "
+                   "vertexPipelineStoresAndAtomics support");
+@@ -6481,6 +6492,26 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     }
+   }
+ 
++  if (en_export_in_compute) {
++    // SDK 0226. From here on this is a draw that exports nothing from its vertices.
++    memexport_ranges_.clear();
++    draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
++    if (!EnExportInComputeDispatch(*vertex_shader, primitive_polygonal, primitive_processing_result,
++                                   vertex_shader->GetUsedTextureMaskAfterTranslation(),
++                                   normalized_depth_control)) {
++      return draw_fail("export_in_compute");
++    }
++    if (!is_rasterization_done) {
++      return true;
++    }
++    memexport_ranges_.clear();
++    if (memexport_used_pixel) {
++      draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
++    }
++    memexport_used_vertex = false;
++    memexport_writes_possible = memexport_used_pixel;
++  }
++
+   render_target_cache_->SetDrawPixelShaderOpaque(
+       !pixel_shader || (!pixel_shader->DoesKillPixels() && !pixel_shader->IsDepthWritten()));
+   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
+@@ -7817,6 +7848,140 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+   return true;
+ }
+ 
++bool VulkanCommandProcessor::EnExportInComputeDispatch(
++    VulkanShader& vertex_shader, bool primitive_polygonal,
++    const PrimitiveProcessor::ProcessingResult& primitive_processing_result, u32 used_texture_mask,
++    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
++  const xenos::RegisterFile& regs = *register_file_;
++  const u32 vertex_count = primitive_processing_result.guest_draw_vertex_count;
++  static const bool en_none = [] {
++    const char* v = std::getenv("EN_EXPORT_IN_COMPUTE");
++    return v && !std::strcmp(v, "none");
++  }();
++  if (!vertex_count || en_none) {
++    return true;
++  }
++  if (Shader::IsHostVertexShaderTypeDomain(primitive_processing_result.host_vertex_shader_type)) {
++    static bool logged = false;
++    if (!logged) {
++      logged = true;
++      REXGPU_WARN("EN export in compute: a tessellated draw exports memory (vs {:016X}); left out",
++                  vertex_shader.GetUcodeDataHash());
++    }
++    return true;
++  }
++
++  const VulkanPipelineCache::IPipelineLayoutProvider* layout_provider = nullptr;
++  const VkPipeline pipeline =
++      pipeline_cache_->GetMemExportComputePipeline(vertex_shader, layout_provider);
++  if (pipeline == VK_NULL_HANDLE || !layout_provider) {
++    return true;  // Logged once, when it failed; the export is missing, the draw is not.
++  }
++
++  // Everything the shader reads: its vertices and, since it fetches them itself, the indices.
++  const Shader::ConstantRegisterMap& constant_map = vertex_shader.GetConstantRegisterMap();
++  for (u32 i = 0; i < rex::CountOf(constant_map.vertex_fetch_bitmap); ++i) {
++    u32 bits = constant_map.vertex_fetch_bitmap[i];
++    u32 j;
++    while (rex::bit_scan_forward(bits, &j)) {
++      bits &= ~(UINT32_C(1) << j);
++      const xenos::VertexFetch fetch = regs.GetVertexFetch(i * 32 + j);
++      if (fetch.type != xenos::FetchConstantType::kVertex) {
++        continue;
++      }
++      const u32 start = fetch.address << 2;
++      const u32 size = std::min(static_cast<u32>(fetch.size) << 2,
++                                SharedMemory::kBufferSize - std::min(start, SharedMemory::kBufferSize));
++      if (size && !shared_memory_->RequestRange(start, size)) {
++        REXGPU_FAIL(false, "EN export in compute: vertex buffer at 0x{:08X} not available", start);
++      }
++    }
++  }
++  if (primitive_processing_result.index_buffer_type ==
++      PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted) {
++    // The primitive processor has requested the guest's indices in the other cases.
++    const u32 index_bytes =
++        regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().index_size == xenos::IndexFormat::kInt32 ? 4 : 2;
++    if (!shared_memory_->RequestRange(primitive_processing_result.guest_index_base,
++                                      vertex_count * index_bytes)) {
++      REXGPU_FAIL(false, "EN export in compute: index buffer at 0x{:08X} not available",
++                  primitive_processing_result.guest_index_base);
++    }
++  }
++  u32 extent_start = UINT32_MAX, extent_end = 0;
++  for (const draw_state::MemExportRange& range : memexport_ranges_) {
++    const u32 base = range.base_address_dwords << 2;
++    if (!shared_memory_->RequestRange(base, range.size_bytes)) {
++      REXGPU_FAIL(false, "EN export in compute: destination at 0x{:08X} (size {}) not available",
++                  base, range.size_bytes);
++    }
++    extent_start = std::min(extent_start, base);
++    extent_end = std::max(extent_end, base + range.size_bytes);
++  }
++  if (extent_start >= extent_end) {
++    // The stream constants name no destination known now: any of the memory.
++    if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
++      REXGPU_FAIL(false, "EN export in compute: the whole shared memory is not available");
++    }
++    extent_start = 0;
++    extent_end = SharedMemory::kBufferSize;
++  }
++
++  const draw_state::HostViewport no_viewport = {};
++  UpdateSystemConstantValues(primitive_polygonal, primitive_processing_result, false, vertex_count,
++                             no_viewport, used_texture_mask, normalized_depth_control, 0);
++
++  // The layout of the draw's own pipeline stays the current one.
++  const PipelineLayout* const draw_layout = current_guest_graphics_pipeline_layout_;
++  current_guest_graphics_pipeline_layout_ = static_cast<const PipelineLayout*>(layout_provider);
++  const bool bindings_updated = UpdateBindings(&vertex_shader, nullptr, true);
++  current_guest_graphics_pipeline_layout_ = draw_layout;
++  if (!bindings_updated) {
++    return false;
++  }
++
++  shared_memory_->Use(VulkanSharedMemory::Usage::kGuestDrawReadWrite,
++                      std::make_pair(extent_start, extent_end - extent_start));
++  SubmitBarriers(true);
++  BindExternalComputePipeline(pipeline);
++  // 65535 vertices are at most 4096 groups, far below any device's limit.
++  deferred_command_buffer_.CmdVkDispatch(
++      (vertex_count + SPIRVShaderTranslator::kMemExportComputeGroupSize - 1) /
++          SPIRVShaderTranslator::kMemExportComputeGroupSize,
++      1, 1);
++
++  u32 total_size = 0;
++  if (!memexport_ranges_.empty()) {
++    for (const draw_state::MemExportRange& range : memexport_ranges_) {
++      shared_memory_->RangeWrittenByGPU(range.base_address_dwords << 2, range.size_bytes);
++      total_size += range.size_bytes;
++    }
++  } else {
++    shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
++  }
++  if (IsReadbackMemexportEnabled() && total_size) {
++    if (GetXenosSettings().readback_memexport_fast.Get()) {
++      IssueDrawMemexportReadbackFastPath(total_size);
++    } else {
++      IssueDrawMemexportReadbackFullPath(total_size);
++    }
++  }
++
++  static u64 dispatches = 0, vertices = 0;
++  static auto logged_at = std::chrono::steady_clock::now();
++  ++dispatches;
++  vertices += vertex_count;
++  const auto now = std::chrono::steady_clock::now();
++  if (now - logged_at >= std::chrono::seconds(5)) {
++    REXGPU_INFO("EN export in compute 5 s: {} dispatches, {} vertices; last vs {:016X}, {} vertices "
++                "to {:08X}",
++                dispatches, vertices, vertex_shader.GetUcodeDataHash(), vertex_count, extent_start);
++    dispatches = vertices = 0;
++    logged_at = now;
++  }
++  return true;
++}
++
+ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
+   if (!total_size || memexport_ranges_.empty()) {
+     return true;
+@@ -10318,13 +10483,16 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+       flags |= SPIRVShaderTranslator ::kSysFlagComputeOrPrimitiveVertexIndexLoad32Bit;
+     }
+     // Point and rectangle expansion resets only in the host strip index buffer, not guest indices.
++    const bool compute_reset =  // SDK 0226: over the guest's own indices, whatever the host draws
++        compute_memexport_vertex_count &&
++        regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().multi_prim_ib_ena;
+     bool compute_or_primitive_vertex_index_reset =
+         primitive_processing_result.host_primitive_reset_enabled &&
+         primitive_processing_result.host_vertex_shader_type !=
+             Shader::HostVertexShaderType::kPointListAsTriangleStrip &&
+         primitive_processing_result.host_vertex_shader_type !=
+             Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
+-    if (compute_or_primitive_vertex_index_reset) {
++    if (compute_or_primitive_vertex_index_reset || compute_reset) {
+       flags |= SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexReset;
+     }
+   }
+@@ -10712,7 +10880,7 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+ }
+ 
+ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+-                                            const VulkanShader* pixel_shader) {
++                                            const VulkanShader* pixel_shader, bool compute) {
+ #if REXGPU_FINE_GRAINED_DRAW_SCOPES
+   REX_PROFILE_SCOPE("gpu");
+ #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+@@ -11057,13 +11225,14 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+     descriptor_sets_needed &= ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel);
+   }
+   u32 descriptor_sets_remaining =
+-      descriptor_sets_needed & ~current_graphics_descriptor_sets_bound_up_to_date_;
++      compute ? descriptor_sets_needed
++              : descriptor_sets_needed & ~current_graphics_descriptor_sets_bound_up_to_date_;
+   u32 descriptor_set_index;
+   while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
+     u32 descriptor_set_mask_tzcnt =
+         rex::tzcnt(~(descriptor_sets_remaining | ((UINT32_C(1) << descriptor_set_index) - 1)));
+     deferred_command_buffer_.CmdVkBindDescriptorSets(
+-        VK_PIPELINE_BIND_POINT_GRAPHICS,
++        compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
+         current_guest_graphics_pipeline_layout_->GetPipelineLayout(), descriptor_set_index,
+         descriptor_set_mask_tzcnt - descriptor_set_index,
+         current_graphics_descriptor_sets_ + descriptor_set_index, 0, nullptr);
+@@ -11072,7 +11241,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+     }
+     descriptor_sets_remaining &= ~((UINT32_C(1) << descriptor_set_mask_tzcnt) - 1);
+   }
+-  current_graphics_descriptor_sets_bound_up_to_date_ |= descriptor_sets_needed;
++  if (!compute) {
++    current_graphics_descriptor_sets_bound_up_to_date_ |= descriptor_sets_needed;
++  }
+ 
+   return true;
+ }
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+index 424f6e9..a46015a 100644
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -542,7 +542,18 @@ class VulkanCommandProcessor : public CommandProcessor {
+       bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
+       const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
+       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask);
+-  bool UpdateBindings(const VulkanShader* vertex_shader, const VulkanShader* pixel_shader);
++  /** With compute, the sets are bound for a dispatch and what is bound for draws is left alone. */
++  bool UpdateBindings(const VulkanShader* vertex_shader, const VulkanShader* pixel_shader,
++                      bool compute = false);
++  /**
++   * SDK 0226: runs a draw's memory export as a compute dispatch over its guest vertices, for a
++   * device whose vertex stage cannot write to memory. memexport_ranges_ must hold the vertex
++   * shader's ranges, and its textures must have been requested. Ends the render pass.
++   */
++  bool EnExportInComputeDispatch(
++      VulkanShader& vertex_shader, bool primitive_polygonal,
++      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
++      u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
+   /**
+    * Allocates a descriptor set and fills one or two VkWriteDescriptorSet entries for images and
+    * samplers.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 64e9745..a247476 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1266,6 +1266,12 @@ void VulkanPipelineCache::Shutdown() {
+     }
+   }
+   pipelines_.clear();
++  for (const auto& export_pair : memexport_compute_pipelines_) {  // SDK 0226
++    if (export_pair.second.pipeline != VK_NULL_HANDLE) {
++      dfn.vkDestroyPipeline(device, export_pair.second.pipeline, nullptr);
++    }
++  }
++  memexport_compute_pipelines_.clear();
+ 
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+                                              depth_only_fragment_shader_);
+@@ -1599,6 +1605,54 @@ bool VulkanPipelineCache::IsDepthUsed(const PipelineDescription& description) {
+          description.depth_compare_op != xenos::CompareFunction::kAlways;
+ }
+ 
++VkPipeline VulkanPipelineCache::GetMemExportComputePipeline(
++    VulkanShader& vertex_shader, const IPipelineLayoutProvider*& pipeline_layout_out) {
++  const u64 modification = shader_translator_->GetDefaultVertexShaderModification(
++      vertex_shader.GetDynamicAddressableRegisterCount(
++          register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_num_reg),
++      Shader::HostVertexShaderType::kMemExportCompute);
++  auto [it, is_new] = memexport_compute_pipelines_.try_emplace(
++      std::make_pair(vertex_shader.GetUcodeDataHash(), modification));
++  MemExportCompute& entry = it->second;
++  pipeline_layout_out = entry.pipeline_layout;
++  if (!is_new) {
++    return entry.pipeline;
++  }
++  auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
++      vertex_shader.GetOrCreateTranslation(modification));
++  if (!TranslateShaders(translation, nullptr)) {
++    REXGPU_FAIL(VK_NULL_HANDLE, "Vertex shader {:016X}: no compute form for its memory export",
++                vertex_shader.GetUcodeDataHash());
++  }
++  entry.pipeline_layout = command_processor_.GetPipelineLayout(
++      0, 0, vertex_shader.GetTextureBindingsAfterTranslation().size(),
++      vertex_shader.GetSamplerBindingsAfterTranslation().size());
++  if (!entry.pipeline_layout) {
++    return VK_NULL_HANDLE;
++  }
++  pipeline_layout_out = entry.pipeline_layout;
++  VkComputePipelineCreateInfo create_info = {};
++  create_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
++  create_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++  create_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
++  create_info.stage.module = translation->GetOrCreateShaderModule();
++  create_info.stage.pName = "main";
++  create_info.layout = entry.pipeline_layout->GetPipelineLayout();
++  create_info.basePipelineIndex = -1;
++  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  const EnCompileName en_name("compute", vertex_shader.GetUcodeDataHash(), 0);
++  const VkResult result = vulkan_device->GetFunctions().vkCreateComputePipelines(
++      vulkan_device->GetDevice(), driver_pipeline_cache_, 1, &create_info, nullptr,
++      &entry.pipeline);
++  if (result != VK_SUCCESS) {
++    entry.pipeline = VK_NULL_HANDLE;
++    REXGPU_FAIL(VK_NULL_HANDLE, "Vertex shader {:016X}: its compute pipeline failed (result {})",
++                vertex_shader.GetUcodeDataHash(), static_cast<i32>(result));
++  }
++  driver_pipeline_cache_new_.fetch_add(1, std::memory_order_relaxed);
++  return entry.pipeline;
++}
++
+ bool VulkanPipelineCache::ConfigurePipeline(
+     VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
+     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index 8d5ad4c..11f3d5f 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -103,6 +103,13 @@ class VulkanPipelineCache {
+ 
+   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
+                         VulkanShader::VulkanTranslation* pixel_shader);
++  /**
++   * SDK 0226: the pipeline that runs a vertex shader's memory export in a compute shader, for a
++   * device whose vertex stage cannot write to memory. Made on first use and kept; VK_NULL_HANDLE if
++   * it cannot be made. The shader must be analyzed. Command processor's thread only.
++   */
++  VkPipeline GetMemExportComputePipeline(VulkanShader& vertex_shader,
++                                         const IPipelineLayoutProvider*& pipeline_layout_out);
+   bool ConfigurePipeline(
+       VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
+       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+@@ -604,6 +611,13 @@ class VulkanPipelineCache {
+ 
+   std::unordered_map<u64, std::unique_ptr<VulkanShader>, rex::IdentityHasher<u64>> shaders_;
+ 
++  /** SDK 0226, by microcode hash and modification; a failed one is kept as VK_NULL_HANDLE. */
++  struct MemExportCompute {
++    VkPipeline pipeline = VK_NULL_HANDLE;
++    const IPipelineLayoutProvider* pipeline_layout = nullptr;
++  };
++  std::map<std::pair<u64, u64>, MemExportCompute> memexport_compute_pipelines_;
++
+   /** Holds VK_NULL_HANDLE when creation failed. */
+   std::unordered_map<GeometryShaderKey, VkShaderModule, GeometryShaderKey::Hasher>
+       geometry_shaders_;

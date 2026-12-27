@@ -132,7 +132,7 @@ final class Collectibles {
             Files.write(part.toPath(), new JSONObject().put("found", a).toString().getBytes(StandardCharsets.UTF_8));
             if (!part.renameTo(f)) { f.delete(); part.renameTo(f); }
         } catch (IOException | JSONException | RuntimeException e) {
-            Journal.note("collectibles", "could not save a mark: " + e);
+            Journal.note("collectibles", "could not save a mark: " + e.getClass().getSimpleName());
         }
     }
 

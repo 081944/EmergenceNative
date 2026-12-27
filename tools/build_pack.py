@@ -135,6 +135,24 @@ def new_path(early_env):
             "--gpu.vulkan.early_shaders_bake=true"]
 
 
+# SDK 0271: the settings a Mali needs (ARM's own driver), on every line. Without it the engine refuses such
+# a chip; on any other driver it sets nothing (docs/MALI_RELEASE.md).
+ARM = "--en.env=EN_ARM=1"
+# SDK 0309: settings for one game, taken over on ARM's own driver only (name:value pairs). Gears 2 there
+# paces every GPU wait of the title and takes finer steps after a late frame (0302).
+ARM_MORE_GOW2 = "--en.env=EN_ARM_MORE=EN_PACE_ALL_WAITS:1,EN_LATE_BLANKS:1"
+# SDK 0305, 0307, 0308, Gears 3 on every device: the preload hold (PRELOAD_HOLD) keeps a page only once the
+# title has finished writing it. Cures the one-frame garbage of a first visit: 0 odd frames in two Odin and
+# three Thor runs, 66 on the Odin without it (2026-12-26).
+HOLD_WHOLE = "--en.env=EN_HOLD_WHOLE=1"
+
+
+# A game library that must be exactly this file: the build tree of that game holds another one. Gears 1's is
+# the 0.7.3 library plus commit 2fabf5a (40 and 60 keep the console's timing; docs/GOW1_NOTES.md). A library
+# given with --libs is taken as it is, and said so.
+PINNED = {"gow1": "2596a18fe8748d9e72e2f8e9e243e3cca8e2ec12b6def47570bc89189c2794c3"}
+
+
 # Each game's maturity, written into its pack as "stage" and shown by the launcher on the game's card:
 # "experimental" (chip "Experimental build"), "preview" (chip "Preview") or "release" (no chip). Owner,
 # 2026-12-06: the label changes game by game with a game update. Moving a game up is the owner's call; --stage
@@ -156,7 +174,7 @@ GAMES = [
                    # Not here any more: EN_PASS_BREAK_AFTER_VONLY=1 (packed in sets 0350/0352 as the stalk-pod
                    # cure). The full frame scan of the 10-minute run showed ~6 one-frame stalk smears in 650 s
                    # with it (2 in 450 s without), so no cure; owner, 2026-12-06: "Yes, take it out".
-                   *new_path("EN_GOW3_EARLY_SHADERS")]},
+                   *new_path("EN_GOW3_EARLY_SHADERS"), ARM, HOLD_WHOLE]},
     # PRELOAD + SYSMEM (Judgment session, Thor, set 202612050651, 2026-12-05): Convoy plaza standing,
     # GPU-bound, 23.5 -> 25.2 fps, passes 473 -> 104 and uploads 585 -> 17 a frame, 0 pages written
     # without notice; title cinematic to the plaza recorded with both, frame scan clean.
@@ -165,7 +183,7 @@ GAMES = [
     # of resolved pixels direct; title cinematic recorded with both, frame scan matches the run without.
     {"id": "gowj", "library": "libgowj.so", "title_id": "4D530A26", "file": R / "build/gowj-android/libgowj.so",
      "arguments": [TOAST_OFF, SAVE_OFF, HOIST_OFF, SLOC_OFF, PRELOAD, SYSMEM, "--en.env=EN_DIRECT_RESOLVE=1",
-                   "--en.env=EN_DIRECT_RESOLVE_SEVERAL=1", *new_path("EN_GOWJ_EARLY_SHADERS")]},
+                   "--en.env=EN_DIRECT_RESOLVE_SEVERAL=1", *new_path("EN_GOWJ_EARLY_SHADERS"), ARM]},
     {"id": "gow2", "library": "libgow2.so", "title_id": "4D53082D", "file": R / "build/gow2-android/libgow2.so",
      # The sample positions are on for Gears 2 (Thor, set 2125, 2026-12-01: Hospital and
      # Leviathan close-ups clean, 30 fps).
@@ -218,7 +236,7 @@ GAMES = [
                    # Sinkhole walk: wrong "hidden" 324 -> 22, fps 28.4 -> 26.9, heavy minutes 27.2-28.0 ->
                    # 24.6-24.8 (GPU-bound, 90-99%); elsewhere 29.3-29.8 either way.
                    "--en.env=EN_GOW2_OCCLUSION_AGE_ALWAYS=1",
-                   *new_path("EN_GOW2_EARLY_SHADERS")]},
+                   *new_path("EN_GOW2_EARLY_SHADERS"), ARM, ARM_MORE_GOW2]},
     # Gears 3's library holds motion blur off everywhere by default, cutscenes included (owner,
     # 2026-12-04); EN_GOW3_MOTION_BLUR=cutscenes gives the cutscenes their blur back (the
     # launcher's optional "Cinematic motion blur"). Not on this line: the default is in the library.
@@ -304,7 +322,7 @@ GAMES = [
                    # shaded one in an open pass starts a new pass. Kim's dark frames 6-11 -> 0 over 3
                    # runs, about 93 passes a frame against 85, ch54/ch69 unchanged.
                    "--en.env=EN_DEPTH_AFTER_SHADED_BREAK=1",
-                   *new_path("EN_GOW1_EARLY_SHADERS")]},
+                   *new_path("EN_GOW1_EARLY_SHADERS"), ARM]},
 ]
 
 
@@ -321,6 +339,21 @@ def library(apk, name):
         return apk.read("lib/arm64-v8a/" + name)
     except KeyError:
         raise SystemExit(f"{name} is not in {APK.name}; run tools/build_gow3_apk.py --turnip first")
+
+
+def open_set(folder):
+    """The packs of an earlier set by (kind, id), each file checked against its own pack.json."""
+    packs = {}
+    for path in sorted(Path(folder).glob("*.zip")):
+        z = zipfile.ZipFile(path)
+        m = json.loads(z.read("pack.json"))
+        for f in m["files"]:
+            if hashlib.sha256(z.read(f["path"])).hexdigest() != f["sha256"]:
+                raise SystemExit(f"{path.name}: {f['path']} is not the file its pack.json names")
+        if (m["kind"], m["id"]) in packs:
+            raise SystemExit(f"{folder} holds two packs for {m['kind']} {m['id']}")
+        packs[(m["kind"], m["id"])] = {f["path"]: zipfile.Path(z, f["path"]) for f in m["files"]}
+    return packs
 
 
 def java(*args):
@@ -387,7 +420,39 @@ def make_pack(apk, kind, pack_id, names, build, extra, key, from_files=None):
     return manifest, archive
 
 
+NOTICE_HOSTS = ("www.youtube.com", "youtube.com", "youtu.be", "oxideshift.com", "www.oxideshift.com", "github.com")
+NOTICE_LANGS = ("en", "es", "pt", "fr", "pl", "ru", "ko", "zh")
+
+
+def check_notice(n):
+    """A notice for the index, or SystemExit saying what the launcher would refuse (the same rules as Notice.from)."""
+    def bad(why):
+        raise SystemExit(f"tools/release/notice.json: {why}")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,40}", str(n.get("id", ""))):
+        bad("id must be lower-case letters, digits, dots, dashes (41 at most)")
+    m = re.fullmatch(r"https://([^/?#:]+)(/.*)?", str(n.get("url", "")))
+    if not m or m.group(1) not in NOTICE_HOSTS:
+        bad(f"url must be https on one of {', '.join(NOTICE_HOSTS)}")
+    if n.get("until") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", n["until"]):
+        bad("until must be a date, YYYY-MM-DD")
+    for key, most, needed in (("eyebrow", 48, False), ("title", 64, True), ("text", 260, False), ("button", 32, True)):
+        v = n.get(key, "")
+        texts = v if isinstance(v, dict) else {"en": v}
+        if needed and not str(texts.get("en", "")).strip():
+            bad(f"{key} needs English text")
+        for lang, s in texts.items():
+            if lang not in NOTICE_LANGS:
+                bad(f"{key}: {lang} is not a language the launcher has")
+            if not isinstance(s, str) or len(s.strip()) > most:
+                bad(f"{key} ({lang}) is longer than {most} characters")
+    extra = set(n) - {"id", "url", "until", "eyebrow", "title", "text", "button"}
+    if extra:
+        bad(f"unknown field {sorted(extra)[0]}")
+    return n
+
+
 def main():
+    global OUT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--key", default=str(R / "private/keys/pack-dev-private.pem"))
     ap.add_argument("--url-base", default="", help="address the archives will be fetched from (ends with /)")
@@ -399,6 +464,9 @@ def main():
     ap.add_argument("--shaders", default="",
                     help="shader lists to put in game packs, id=recording comma separated (recordings under "
                          "private/work/<id>-shaders/; the host adds what the device lacks before the game starts)")
+    ap.add_argument("--from-set", default="", help="folder of an earlier set: take the runtime, the driver, the game libraries "
+                    "and the shader files from its packs, byte for byte; only the lines, stages and notes are today's")
+    ap.add_argument("--out", default="", help="folder under out/ for this set, which must not exist yet (default: out/packs)")
     ap.add_argument("--launcher-apk", default="", help="the release launcher APK; the index then names it, and older launchers "
                     "offer it (version from frontend/AndroidManifest.xml)")
     ap.add_argument("--launcher-url", default="", help="where players download that APK (the GitHub release asset address)")
@@ -415,6 +483,16 @@ def main():
         raise SystemExit("--launcher-apk and --launcher-url go together")
     if args.launcher_url and not args.launcher_url.startswith("https://"):
         raise SystemExit("--launcher-url must be an https address")
+    if args.out:
+        OUT = R / "out" / args.out
+        if OUT.parent != R / "out" or OUT.exists():
+            raise SystemExit(f"--out {args.out}: give a new folder name; {OUT} must not exist")
+    if args.from_set and (args.shaders or args.libs):
+        raise SystemExit("--from-set already names every file; leave --shaders and --libs out")
+    earlier = open_set(args.from_set) if args.from_set else {}
+    if earlier and (sorted(earlier.get(("runtime", "rexglue"), ())) != sorted(RUNTIME)
+                    or sorted(earlier.get(("driver", "turnip"), ())) != sorted(DRIVER)):
+        raise SystemExit(f"{args.from_set}: its runtime or driver pack does not hold the files this tool packs")
     shader_lists = dict(x.split("=", 1) for x in args.shaders.split(",") if x)
     # --libs gow2=<file>: pack this library instead of the game's build output, for when a session's
     # newest build is not ready to ship (2026-12-04: Gears 2 had an uncommitted change built).
@@ -429,7 +507,23 @@ def main():
         for g in GAMES:
             if g["id"] == game_id:
                 g["file"] = Path(path)
+                g["given"] = True
                 print(f"{game_id}: library taken from {path}")
+    # Before anything is written: a pinned game with another library stops the run.
+    wanted = [x for x in args.games.split(",") if x]
+    for g in GAMES:
+        pin = PINNED.get(g["id"])
+        if not pin or (wanted and g["id"] not in wanted):
+            continue
+        f = earlier.get(("game", g["id"]), {}).get(g["library"]) if earlier else g["file"]
+        if f is None or not f.is_file():
+            continue
+        have = hashlib.sha256(f.read_bytes()).hexdigest()
+        if have != pin and g.get("given"):
+            print(f"{g['id']}: NOTE: the given library {have[:8]} is not the pinned one ({pin[:8]})")
+        elif have != pin:
+            raise SystemExit(f"{g['id']}: {f} is {have[:8]}, not the library to ship ({pin[:8]}). "
+                             f"Give the right file with --libs {g['id']}=<file>, or a set that has it with --from-set.")
     key = Path(args.key)
     only = [x for x in args.games.split(",") if x]
     public = key.with_name(key.name.replace("private", "public"))
@@ -456,22 +550,32 @@ def main():
         for old in current:
             old.replace(previous / old.name)
         print(f"previous set kept in {previous}")
-    if not APK.is_file():
+    if not earlier and not APK.is_file():
         raise SystemExit(f"{APK} is missing; run tools/build_gow3_apk.py --turnip first")
-    apk = zipfile.ZipFile(APK)
+    apk = None if earlier else zipfile.ZipFile(APK)
     build = int(time.strftime("%Y%m%d%H%M", time.gmtime()))
-    runtime, runtime_zip = make_pack(apk, "runtime", "rexglue", RUNTIME, build, {}, key)
+    runtime, runtime_zip = make_pack(apk, "runtime", "rexglue", RUNTIME, build, {}, key,
+                                     from_files=earlier.get(("runtime", "rexglue")))
     driver, driver_zip = make_pack(apk, "driver", "turnip", DRIVER, build,
-                                   {"driver": {"dir": ".", "hook_dir": ".", "library": "libvulkan_freedreno.so"}}, key)
+                                   {"driver": {"dir": ".", "hook_dir": ".", "library": "libvulkan_freedreno.so"}}, key,
+                                   from_files=earlier.get(("driver", "turnip")))
     made = [(runtime, runtime_zip), (driver, driver_zip)]
     for g in GAMES:
         if only and g["id"] not in only:
             continue
-        if g["file"] is not None and not g["file"].is_file():
+        if earlier and ("game", g["id"]) not in earlier:
+            print(f"{g['id']}: not in {args.from_set}, no pack")
+            continue
+        if not earlier and g["file"] is not None and not g["file"].is_file():
             print(f"{g['id']}: {g['file']} is not built, no pack")
             continue
         names = [g["library"]]
         sources = {} if g["file"] is None else {g["library"]: g["file"]}
+        if earlier:
+            sources = earlier[("game", g["id"])]
+            names = list(sources)
+            if names[0] != g["library"]:
+                raise SystemExit(f"{args.from_set}: {g['id']}'s first file is {names[0]}, not {g['library']}")
         if g["id"] in shader_lists:
             folder = R / f"private/work/{g['id']}-shaders" / shader_lists[g["id"]]
             for name in (f"{g['title_id']}.xsh", f"{g['title_id']}.fbo.vk.xpso"):
@@ -509,6 +613,20 @@ def main():
         index["launcher"] = {"version": m.group(2), "versionCode": int(m.group(1)), "size": launcher.stat().st_size,
                              "sha256": sha256(launcher), "url": args.launcher_url, "notes": args.launcher_notes}
         print(f"launcher {m.group(2)} (code {m.group(1)}): {launcher.stat().st_size:,} bytes -> {args.launcher_url}")
+    # Other people's drivers and our Hollow, offered in the launcher's driver list: the catalog goes into the
+    # signed index whole, every field of every entry (recommended, ours, experimental among them), so what the
+    # launcher offers is what was reviewed in tools/release/driver-catalog.json and nothing is added by hand.
+    catalog = R / "tools/release/driver-catalog.json"
+    if catalog.is_file():
+        index["drivers"] = json.loads(catalog.read_text(encoding="utf-8"))["drivers"]
+        print(f"drivers: {len(index['drivers'])} offered, from {catalog.name}")
+    # News from the project, shown once in the launcher (Notice.java): tools/release/notice.json goes into the signed
+    # index whole. No file, no notice. Checked here by the launcher's own rules, so a notice it would drop without a
+    # word stops the build instead.
+    notice = R / "tools/release/notice.json"
+    if notice.is_file():
+        index["notice"] = check_notice(json.loads(notice.read_text(encoding="utf-8")))
+        print(f"notice: {index['notice']['id']} -> {index['notice']['url']}")
     for manifest, archive in made:
         entry = {k: manifest[k] for k in ("kind", "id", "version", "build", "content", "own", "host_api")}
         entry.update(size=archive.stat().st_size, sha256=sha256(archive), url=args.url_base + archive.name,

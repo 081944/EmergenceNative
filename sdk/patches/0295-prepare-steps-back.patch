@@ -1,0 +1,299 @@
+Subject: EN_PREPARE steps back in play, saves what it made and does not make it twice
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: first run on a Mali-G720 (Gears 2): while 0277 compiled, frames were fewer at the same GPU time (91 to
+ 108 against 105 to 135 in 5 s) and the process took 320 to 360 % of a core instead of 200 to 235. And only
+ the save at the map load was kept, so a run that was ended had all 2,365 pipelines made again at the next start.
+ - With 20,000 draws a second or more it works on one thread, 8 pipelines at a time, and rests three
+   times as long as it worked.
+ - With EN_SAVE_CACHE=1 the driver's cache is saved when the preparation is through, and every 1,024 pipelines.
+ - `<driver cache file>.prepared` names what the saved file has; those are left out at the next start. It holds
+   for the same library, the same EN_FAST_PIXELS and a cache file no smaller than then.
+ Only with EN_PREPARE.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 3cdfc14..36dd421 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1116,6 +1116,11 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+   }
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  std::vector<u64> prepared;  // SDK 0295: taken first, so the data below has all of them
++  if (en_prepare_threads_) {
++    std::lock_guard<std::mutex> lock(en_prepare_lock_);
++    prepared.assign(en_prepare_made_.begin(), en_prepare_made_.end());
++  }
+   size_t size = 0;
+   if (dfn.vkGetPipelineCacheData(vulkan_device->GetDevice(), driver_pipeline_cache_, &size,
+                                  nullptr) != VK_SUCCESS ||
+@@ -1157,6 +1162,9 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+     return;
+   }
+   driver_pipeline_cache_saved_size_ = size;
++  if (!prepared.empty() && result == VK_SUCCESS) {
++    EnWritePrepared(prepared, size);
++  }
+   const auto en_ms = [](auto from, auto to) {
+     return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+   };
+@@ -1357,6 +1365,52 @@ void VulkanPipelineCache::ReleaseEarlierMaps() {
+           .count());
+ }
+ 
++// SDK 0295. The file: what the hashes hold for (this library and its shader switches), the size of the
++// cache file they are in, the hashes.
++namespace {
++u64 EnPreparedId() {
++  const std::string id = std::format("{} {}", EnRuntimeFileId(), GetEnFastPixels());
++  return XXH3_64bits(id.data(), id.size());
++}
++}  // namespace
++
++void VulkanPipelineCache::EnWritePrepared(const std::vector<u64>& hashes, size_t cache_bytes) {
++  const std::string path = rex::string::PathToUTF8(driver_pipeline_cache_path_) + ".prepared";
++  const std::string temporary = path + ".tmp";
++  std::FILE* const file = std::fopen(temporary.c_str(), "wb");
++  if (!file) {
++    return;
++  }
++  const u64 header[2] = {EnPreparedId(), cache_bytes};
++  bool written = std::fwrite(header, sizeof(u64), 2, file) == 2 &&
++                 std::fwrite(hashes.data(), sizeof(u64), hashes.size(), file) == hashes.size();
++  written = std::fclose(file) == 0 && written;
++  std::error_code error;
++  if (written) {
++    std::filesystem::rename(temporary, path, error);
++  }
++  if (!written || error) {
++    std::filesystem::remove(temporary, error);
++  }
++}
++
++std::unordered_set<u64> VulkanPipelineCache::EnReadPrepared() const {
++  std::unordered_set<u64> hashes;
++  const std::string path = rex::string::PathToUTF8(driver_pipeline_cache_path_) + ".prepared";
++  if (std::FILE* const file = std::fopen(path.c_str(), "rb")) {
++    u64 header[2] = {}, hash;
++    // A smaller cache than the one saved then was made anew: nothing of it is known.
++    if (std::fread(header, sizeof(u64), 2, file) == 2 && header[0] == EnPreparedId() &&
++        driver_pipeline_cache_saved_size_ >= header[1]) {
++      while (hashes.size() < 65536 && std::fread(&hash, sizeof(hash), 1, file) == 1) {
++        hashes.insert(hash);
++      }
++    }
++    std::fclose(file);
++  }
++  return hashes;
++}
++
+ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescription>& stored_list) {
+   if (driver_pipeline_cache_ == VK_NULL_HANDLE || driver_pipeline_cache_path_.empty()) {
+     return;
+@@ -1399,7 +1453,12 @@ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescrip
+   }
+   std::setvbuf(state->running_file, nullptr, _IONBF, 0);
+ 
+-  size_t left_out = 0, skipped = 0;
++  size_t left_out = 0, skipped = 0, kept = 0;
++  const std::unordered_set<u64> prepared = EnReadPrepared();  // SDK 0295
++  {
++    std::lock_guard<std::mutex> lock(en_prepare_lock_);
++    en_prepare_made_.insert(prepared.begin(), prepared.end());
++  }
+   std::unordered_set<u64> seen;
+   for (const PipelineStoredDescription& stored : stored_list) {
+     PipelineDescription description = stored.description;
+@@ -1414,6 +1473,10 @@ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescrip
+       ++skipped;
+       continue;
+     }
++    if (prepared.count(hash)) {
++      ++kept;
++      continue;
++    }
+     const SPIRVShaderTranslator::Modification vertex_modification(
+         description.vertex_shader_modification);
+     const auto vertex_it = shaders_.find(description.vertex_shader_hash);
+@@ -1456,9 +1519,9 @@ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescrip
+   const char* const max_mb = std::getenv("EN_PREPARE_MAX_MB");
+   state->cache_bytes_max = size_t(max_mb ? std::max(std::atoi(max_mb), 0) : 200) << 20;
+   REXGPU_INFO(
+-      "EN prepare: {} stored pipelines wait for their shaders, {} left out, {} never tried again ({} "
+-      "new), {} render passes, {} threads, up to {} MB",
+-      state->list.size(), left_out, skipped, unfinished.size(), state->render_passes.size(),
++      "EN prepare: {} stored pipelines wait for their shaders, {} ready from before, {} left out, {} "
++      "never tried again ({} new), {} render passes, {} threads, up to {} MB",
++      state->list.size(), kept, left_out, skipped, unfinished.size(), state->render_passes.size(),
+       en_prepare_threads_, state->cache_bytes_max >> 20);
+   en_prepare_ = std::move(state);
+   en_prepare_stop_.store(false, std::memory_order_relaxed);
+@@ -1507,6 +1570,22 @@ void VulkanPipelineCache::EnPrepareThread() {
+   size_t cache_bytes = 0;
+   bool full = false;
+   auto last_log = std::chrono::steady_clock::now();
++  // SDK 0295. In play (many draws a second) the thread works alone, on few at a time, and rests three
++  // times as long as it worked: on a Mali-G720 it took up to a fifth of the frames, and heated the chip.
++  constexpr size_t kBatchInPlay = 8;
++  constexpr double kDrawsInPlay = 20000.0;  // per second; menus stay below
++  constexpr u64 kSaveEvery = 1024;
++  u64 unsaved = 0;
++  bool in_play = false;
++  auto last_look = std::chrono::steady_clock::now();
++  const auto look = [&] {
++    const auto now = std::chrono::steady_clock::now();
++    const double seconds = std::chrono::duration<double>(now - last_look).count();
++    if (seconds >= 0.5) {
++      in_play = en_prepare_draws_.exchange(0, std::memory_order_relaxed) >= kDrawsInPlay * seconds;
++      last_look = now;
++    }
++  };
+ 
+   struct Item {
+     explicit Item(const PipelineDescription& description) : pipeline(description, Pipeline()) {}
+@@ -1550,6 +1629,11 @@ void VulkanPipelineCache::EnPrepareThread() {
+         batch_ms = 0;
+       }
+     }
++    look();
++    if (unsaved && (waiting.empty() || full || unsaved >= kSaveEvery)) {
++      unsaved = 0;
++      EnRequestCacheSave(false, true);
++    }
+     if (full || waiting.empty() || en_prepare_paused_.load(std::memory_order_relaxed)) {
+       std::this_thread::sleep_for(std::chrono::milliseconds(100));
+       continue;
+@@ -1564,9 +1648,11 @@ void VulkanPipelineCache::EnPrepareThread() {
+ 
+     // The newest first, and before all others those whose vertex shader is here as well.
+     std::vector<u32> batch;
++    const bool slowly = in_play;
++    const size_t batch_max = slowly ? kBatchInPlay : kBatch;
+     std::vector<bool> taken(waiting.size(), false);
+-    for (int pass = 0; pass < 2 && batch.size() < kBatch; ++pass) {
+-      for (size_t i = waiting.size(); i-- > 0 && batch.size() < kBatch;) {
++    for (int pass = 0; pass < 2 && batch.size() < batch_max; ++pass) {
++      for (size_t i = waiting.size(); i-- > 0 && batch.size() < batch_max;) {
+         if (taken[i]) {
+           continue;
+         }
+@@ -1684,7 +1770,7 @@ void VulkanPipelineCache::EnPrepareThread() {
+       }
+     };
+     std::vector<std::unique_ptr<rex::platform::Thread>> helpers;
+-    for (u32 slot = 1; slot < en_prepare_threads_ && slot < items.size(); ++slot) {
++    for (u32 slot = 1; !slowly && slot < en_prepare_threads_ && slot < items.size(); ++slot) {
+       auto helper = rex::platform::Thread::Create({}, [&work, &lower_priority, slot]() {
+         lower_priority();
+         work(slot);
+@@ -1699,10 +1785,19 @@ void VulkanPipelineCache::EnPrepareThread() {
+       rex::platform::Wait(helper.get(), false);
+     }
+     made_total += batch_made.load();
++    unsaved += batch_made.load();
+     failed += batch_failed.load();
+-    batch_ms += static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+-                                     std::chrono::steady_clock::now() - batch_start)
+-                                     .count());
++    const auto batch_end = std::chrono::steady_clock::now();
++    batch_ms += static_cast<u64>(
++        std::chrono::duration_cast<std::chrono::milliseconds>(batch_end - batch_start).count());
++    if (slowly) {
++      const auto rest_until = batch_end + 3 * (batch_end - batch_start);
++      while (in_play && std::chrono::steady_clock::now() < rest_until &&
++             !en_prepare_stop_.load(std::memory_order_relaxed)) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(50));
++        look();
++      }
++    }
+   }
+ }
+ 
+@@ -1722,13 +1817,13 @@ void VulkanPipelineCache::EnEndPrepareNow() {
+   }
+ }
+ 
+-void VulkanPipelineCache::EnRequestCacheSave(bool background) {
++void VulkanPipelineCache::EnRequestCacheSave(bool background, bool prepared) {
+   if (!en_save_enabled_.load(std::memory_order_acquire)) {
+     return;
+   }
+   {
+     std::lock_guard<std::mutex> lock(en_save_lock_);
+-    (background ? en_save_background_ : en_save_map_) = true;
++    (background ? en_save_background_ : prepared ? en_save_prepared_ : en_save_map_) = true;
+   }
+   en_save_cond_.notify_one();
+ }
+@@ -1741,19 +1836,25 @@ void VulkanPipelineCache::EnSaveThread() {
+   bool saved_before = false;
+   std::unique_lock<std::mutex> lock(en_save_lock_);
+   while (true) {
+-    en_save_cond_.wait(lock, [this] { return en_save_stop_ || en_save_map_ || en_save_background_; });
++    en_save_cond_.wait(lock, [this] {
++      return en_save_stop_ || en_save_map_ || en_save_background_ || en_save_prepared_;
++    });
+     if (en_save_stop_) {
+       return;
+     }
+     const bool background = en_save_background_;
+-    en_save_map_ = en_save_background_ = false;
++    const bool prepared = en_save_prepared_;  // SDK 0295
++    en_save_map_ = en_save_background_ = en_save_prepared_ = false;
+     lock.unlock();
+     const u64 made = driver_pipeline_cache_new_.load(std::memory_order_relaxed);
+     const auto now = std::chrono::steady_clock::now();
+     // A map load at most once a minute; the background always, it may be the last chance.
+-    if (made && (background || !saved_before || now - last_save >= std::chrono::seconds(60))) {
++    if (made && (background || prepared || !saved_before ||
++                 now - last_save >= std::chrono::seconds(60))) {
+       REXGPU_INFO("EN cache save: {}, {} pipelines made since the last one",
+-                  background ? "the game went to the background" : "a map load started", made);
++                  background ? "the game went to the background"
++                  : prepared ? "prepared pipelines are ready"
++                             : "a map load started", made);
+       SaveDriverPipelineCache();
+       last_save = now;
+       saved_before = true;
+@@ -2244,6 +2345,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
+   REX_PROFILE_SCOPE("gpu");
+ #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+ 
++  if (en_prepare_thread_) {
++    en_prepare_draws_.fetch_add(1, std::memory_order_relaxed);  // SDK 0295
++  }
+   if (!TranslateShaders(vertex_shader, pixel_shader)) {
+     return false;
+   }
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index e9ca260..cf3cfbe 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -150,7 +150,7 @@ class VulkanPipelineCache {
+   void EnPausePrepare(bool pause) { en_prepare_paused_.store(pause, std::memory_order_relaxed); }
+   /** SDK 0276, EN_SAVE_CACHE=1: the same soon, on a low-priority thread of its own, when pipelines
+    * were made since the last save; any thread, never waits for the save. */
+-  void EnRequestCacheSave(bool background);
++  void EnRequestCacheSave(bool background, bool prepared = false);
+   /**
+    * SDK 0239, EN_FAST_PIXELS bit 64: the pipeline ConfigurePipeline has just chosen, made once more
+    * with the number formats of the bound textures built in, when that one is ready; the given one
+@@ -710,6 +710,10 @@ class VulkanPipelineCache {
+   void EnPrepareThread();
+   void EnMarkPreparing(u32 slot, u64 hash);
+   void EnEndPrepareNow();
++  // SDK 0295: which pipelines the saved cache file already has, beside that file.
++  void EnWritePrepared(const std::vector<u64>& hashes, size_t cache_bytes);
++  std::unordered_set<u64> EnReadPrepared() const;
++  std::atomic<u32> en_prepare_draws_{0};  // draws since the thread last looked
+   u32 en_prepare_threads_ = 0;
+   std::unique_ptr<EnPrepareState> en_prepare_;
+   std::unique_ptr<rex::platform::Thread> en_prepare_thread_;
+@@ -731,6 +735,7 @@ class VulkanPipelineCache {
+   bool en_save_stop_ = false;
+   bool en_save_map_ = false;
+   bool en_save_background_ = false;
++  bool en_save_prepared_ = false;  // SDK 0295
+   u32 en_save_map_generation_ = 0;  // command processor thread
+ 
+   mutable std::mutex creation_request_lock_;

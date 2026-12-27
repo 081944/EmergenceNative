@@ -13,6 +13,7 @@ public final class App extends Application {
         super.onCreate();
         String process = getProcessName();
         if (process == null || !process.endsWith(":game")) {
+            CrashTrail.keep(this);   // first, so a crash in anything below says where
             Prefs.firstRunAgainIfAsked(this);   // before anything reads a setting (developer reset, adb only)
             Store.settingsIn(this);             // settings kept in Games/GearsOfWar3, back before any text is chosen
             T.load(this);

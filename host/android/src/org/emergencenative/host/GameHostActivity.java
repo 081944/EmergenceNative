@@ -59,6 +59,35 @@ public class GameHostActivity extends SDLActivity {
     private File driverFolder;
     private File hookFolder;   // libadrenotools.so and its hooks: the driver pack, also under a player's own driver
     private boolean configured = false;
+    private TouchControls touch;
+    private boolean touchShared, editTouchOnResume;
+    private long runtimeBuild;    // the runtime pack's build number (its folder's name), 0 when unknown
+    private int frameRate = 30;   // the player's frame rate for this start: 30 unless the launcher asked for more
+
+    // The frame rate the launcher asked for ("en.frame_rate"), when this game, Android and the screen can do it.
+    // 40 only looks even on a 120 Hz screen (three refreshes a frame), so the window asks for that screen mode.
+    private void configureFrameRate() {
+        android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : null;
+        if (display == null) display = getWindowManager().getDefaultDisplay();
+        int mode120 = 0;
+        if (display != null) {
+            android.view.Display.Mode current = display.getMode();
+            for (android.view.Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                        && Math.abs(mode.getRefreshRate() - 120f) < 1f) mode120 = mode.getModeId();
+            }
+        }
+        frameRate = FrameRate.effective(game, extra(FrameRate.EXTRA), android.os.Build.VERSION.SDK_INT, mode120 != 0);
+        if (extra(FrameRate.EXTRA) != null) android.util.Log.i(TAG,
+                "frame rate: asked for " + extra(FrameRate.EXTRA) + ", using " + frameRate
+                        + (mode120 != 0 ? ", the screen has a 120 Hz mode" : ", no 120 Hz screen mode"));
+        if (frameRate == 40 && mode120 != 0) {
+            android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.preferredDisplayModeId = mode120;
+            getWindow().setAttributes(lp);
+        }
+    }
 
     // ---- start-up ------------------------------------------------------------------------
 
@@ -79,6 +108,7 @@ public class GameHostActivity extends SDLActivity {
         gameRoot = new File(rootPath);
         packFolders.add(new File(gamePack));
         packFolders.add(new File(runtimePack));
+        runtimeBuild = FrameRate.build(new File(runtimePack).getName());
         if (extra("driver_pack") != null) {
             driverFolder = new File(extra("driver_pack"));
             packFolders.add(driverFolder);
@@ -150,21 +180,46 @@ public class GameHostActivity extends SDLActivity {
         return null;
     }
 
-    // Extra engine options for one start: the "en_args" extra, else <files>/en_args.txt.
+    // Extra engine options for one start: the "en_args" extra, else <files>/en_args.txt. Read once per start and kept.
+    //
+    // "--en.once=1" in the file: the file is removed as soon as it has been read, so it cannot outlive the start it
+    // was written for. A test's options file left on a handheld changed what the owner's own next start did: his
+    // campaign session went into a test copy of the user folder and was lost (2026-12-25). Tests should always pass
+    // it. A small marker (en_args.used) stays so the session report can still say the start had test options; the
+    // next start without options removes it.
+    private String testOptionsRead;
+    private boolean testOptionsKnown;
+
     private String testOptions() {
+        if (testOptionsKnown) {
+            return testOptionsRead;
+        }
         String options = extra("en_args");
         if (options != null || files == null) {
-            return options;
+            return options;   // not kept: the folders may not be known yet, and the extra costs nothing to read again
         }
+        testOptionsKnown = true;
         File file = new File(files, "en_args.txt");
+        File used = new File(files, "en_args.used");
         if (!file.isFile()) {
+            used.delete();
             return null;
         }
         try {
-            return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
+            testOptionsRead = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
         } catch (IOException e) {
             return null;
         }
+        if (java.util.Arrays.asList(testOptionsRead.split("\\s+")).contains("--en.once=1")) {
+            boolean gone = file.delete();
+            try {
+                Files.write(used.toPath(), "1".getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) { }
+            android.util.Log.i(TAG, "test options: read once, file " + (gone ? "removed" : "COULD NOT BE REMOVED"));
+        } else {
+            used.delete();
+        }
+        return testOptionsRead;
     }
 
     /** Per game: the switch that brings back the game's own motion blur in cutscenes only (each game session's). */
@@ -174,6 +229,16 @@ public class GameHostActivity extends SDLActivity {
         CINEMATIC_BLUR.put("gowj", "EN_GOWJ_MOTION_BLUR=play-off");   // Judgment session, 2026-12-04 (in-engine only; Bink keeps its own)
         CINEMATIC_BLUR.put("gow3", "EN_GOW3_MOTION_BLUR=cutscenes");  // Gears 3 session, 2026-12-04 (64f0776)
         CINEMATIC_BLUR.put("gow1", "EN_GOW1_MOTION_BLUR=cinematic");  // Gears 1 session, 2026-12-04 (library 15:36)
+    }
+
+    /**
+     * Per game: the switch that brings bot teammates into Horde (the games' own Versus bots, on the player's team).
+     * A game is listed here once its library knows the switch; the launcher offers the choice for these games only.
+     */
+    public static final java.util.Map<String, String> HORDE_BOTS = new java.util.HashMap<>();
+    static {
+        HORDE_BOTS.put("gow3", "EN_GOW3_HORDE_BOTS=1");   // Gears 3 session, 2026-12-23 (horde_bots.cpp)
+        HORDE_BOTS.put("gow2", "EN_GOW2_HORDE_BOTS=1");   // Gears 2 session, 2026-12-23 (05d25ad)
     }
 
     // "--en.env=NAME=VALUE" among the pack's arguments or the test options sets an environment
@@ -187,6 +252,11 @@ public class GameHostActivity extends SDLActivity {
         if ("1".equals(extra("en.cinematic_blur"))) {
             String blur = CINEMATIC_BLUR.get(game);
             if (blur != null) tokens.add("--en.env=" + blur);
+        }
+        // The player's "Horde bot teammates" choice (launcher extra "en.horde_bots" = "1"), same order as above.
+        if ("1".equals(extra("en.horde_bots"))) {
+            String bots = HORDE_BOTS.get(game);
+            if (bots != null) tokens.add("--en.env=" + bots);
         }
         String options = testOptions();
         if (options != null) {
@@ -256,7 +326,7 @@ public class GameHostActivity extends SDLActivity {
     // new one (leaving the game for Home, Settings or sleep, and coming back): see EnSurface.
     @Override
     protected org.libsdl.app.SDLSurface createSDLSurface(android.content.Context context) {
-        return new EnSurface(context, configured ? findLibrary("librexgpu.so") : null);
+        return new EnSurface(context, configured ? findLibrary("librexgpu.so") : null, frameRate);
     }
 
     @Override
@@ -302,6 +372,20 @@ public class GameHostActivity extends SDLActivity {
         return false;
     }
 
+    /** Physical gamepads plugged in or paired (external), by vendor and product so one pad listed twice counts once. */
+    private static int externalPads() {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice d = android.view.InputDevice.getDevice(id);
+            if (d == null || d.isVirtual() || android.os.Build.VERSION.SDK_INT < 29 || !d.isExternal()) continue;
+            int src = d.getSources();
+            if ((src & android.view.InputDevice.SOURCE_GAMEPAD) != android.view.InputDevice.SOURCE_GAMEPAD
+                    && (src & android.view.InputDevice.SOURCE_JOYSTICK) != android.view.InputDevice.SOURCE_JOYSTICK) continue;
+            seen.add(d.getVendorId() + ":" + d.getProductId() + ":" + d.getDescriptor());
+        }
+        return seen.size();
+    }
+
     @Override
     protected String[] getArguments() {
         ArrayList<String> args = new ArrayList<String>();
@@ -343,6 +427,8 @@ public class GameHostActivity extends SDLActivity {
         // can still override it. Nothing here may touch anti-aliasing or the shader path (the shadow fix depends on
         // them), and anything that changes a cutscene's look must pass a frame-by-frame check first.
         String graphics = extra("en.graphics");
+        String frameArgument = FrameRate.argument(frameRate, runtimeBuild);
+        if (frameArgument != null) args.add(frameArgument);
         if ("medium".equals(graphics)) {
             args.add("--gpu.anisotropic_override=2");
         } else if ("low".equals(graphics)) {
@@ -371,6 +457,14 @@ public class GameHostActivity extends SDLActivity {
             args.add("--hid.mnk_mouse=true");
             for (String[] bind : KEYBOARD_LAYOUT) args.add("--hid.keybind_" + bind[0] + "=" + bind[1]);
         }
+        // Controllers: a handheld can list its built-in pad as more than one device, and the game listens to player 1
+        // only, so the pad that works may be the one it ignores (a Konkr Pocket FIT, 2026-12-14: "not recognizing my
+        // controller", stuck on the menu). Built-in pads report themselves as external (the Thor's "Odin Controller"
+        // does), so counting cannot tell them from a second player's. Every pad feeds player 1 (the engine's shared
+        // pads) unless the player turned on split-screen in the launcher (Settings > Playing).
+        boolean split = "1".equals(extra("en.split_pads")) && !touchShared;
+        if (!split) args.add("--hid.shared_pads=true");
+        android.util.Log.i(TAG, "controllers: " + externalPads() + " external, " + (split ? "one player each (split-screen on)" : "all feed player 1"));
         // Every game logs each frame over 50 ms with its cause (SDK patch 0027): any session played on a test
         // device, in any of the four games, leaves a record to work from without setting anything up first. It
         // only writes on a slow frame. Test options can still override it (=0 turns it off).
@@ -379,7 +473,7 @@ public class GameHostActivity extends SDLActivity {
             for (String token : options.trim().split("\\s+")) {
                 if (token.startsWith("--") && !token.startsWith("--en.driver=") && !token.startsWith("--en.env=")
                         && !token.startsWith("--en.sustained=") && !token.startsWith("--en.render_scale=")
-                        && !token.startsWith("--en.keyboard=")) {
+                        && !token.startsWith("--en.keyboard=") && !token.startsWith("--en.once=")) {
                     args.add(token);
                 }
             }
@@ -416,6 +510,7 @@ public class GameHostActivity extends SDLActivity {
     protected void onCreate(android.os.Bundle savedInstanceState) {
         try {
             configure();
+            configureFrameRate();
             keepJavaCrash();
             applyEnvironmentOptions();
             selectDriver();
@@ -441,6 +536,11 @@ public class GameHostActivity extends SDLActivity {
                 if (inbox.isDirectory() && !inbox.renameTo(failed)) deleteTree(inbox);
             }
         }
+        // Keep player 1 stable when touch and a physical controller take turns. Handheld Auto and Off
+        // preserve the existing split-screen setting and do not register an unused virtual pad.
+        TouchConfig touchConfig = TouchConfig.read(getIntent());
+        touchShared = touchConfig.available(this);
+        org.libsdl.app.TouchPad.prepare(touchShared);
         super.onCreate(savedInstanceState);
         // Game rumble on the handheld's own motor when the built-in pad has none (SDL's onCreate set up its handler).
         try { org.libsdl.app.EnHaptics.install(this); } catch (RuntimeException | LinkageError e) {
@@ -453,6 +553,9 @@ public class GameHostActivity extends SDLActivity {
         useWholeScreen();
         sustainedPerformance();
         startProgressOverlay();
+        touch = new TouchControls(this, touchConfig, touchShared || !"1".equals(extra("en.split_pads")), this::openSessionPanel);
+        addContentView(touch, new android.view.ViewGroup.LayoutParams(-1, -1));
+        touch.requestApplyInsets();
         startWatching();
     }
 
@@ -490,9 +593,22 @@ public class GameHostActivity extends SDLActivity {
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
+        if (!hasFocus && touch != null) touch.resume(false);
+        if (!hasFocus && gyro != null) gyro.stop();
+        if (!hasFocus) {
+            // Android ends a held stick with a cancel, which SDL ignores: the game kept walking, turning or firing
+            // until the pad was touched again. Before super: SDL drops input once it knows the focus is gone.
+            android.util.Log.i(TAG, "The game's window lost the controller" + (sessionPanelOpen ? " (session panel)" : ""));
+            letGoOfQuickKeys();
+            try { org.libsdl.app.SDLControllerManager.releaseAll(); } catch (RuntimeException | LinkageError e) {
+                android.util.Log.w(TAG, "held input not released: " + e);
+            }
+        }
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             useWholeScreen();
+            if (touch != null) touch.resume(!sessionPanelOpen && loading == null);
+            if (gyro != null && !sessionPanelOpen && (touch == null || !touch.editing())) gyro.start();
         }
     }
 
@@ -535,26 +651,32 @@ public class GameHostActivity extends SDLActivity {
         if (sessionPanelOpen) {
             return;
         }
+        if (touch != null) touch.resume(false);
+        if (gyro != null) gyro.stop();
         android.content.Intent intent =
             new android.content.Intent("org.emergencenative.frontend.SESSION_OVERLAY")
                 .setPackage(getPackageName())
-                .putExtra("game", game);
+                .putExtra("game", game)
+                .putExtra("en.touch.allowed", touchShared || !"1".equals(extra("en.split_pads")));
         try {
             startActivityForResult(intent, REQUEST_SESSION_PANEL);
             sessionPanelOpen = true;
             EnSurface.panel(true);   // the game pauses under the panel, as it does under the console's guide
         } catch (android.content.ActivityNotFoundException e) {
             android.util.Log.i(TAG, "No session panel: " + e.getMessage());
+            if (touch != null) touch.resume(loading == null);
+            if (gyro != null) gyro.start();
         }
     }
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
         int code = event.getKeyCode();
+        if (touch != null && TouchConfig.pad(event.getDevice()) && event.getAction() == android.view.KeyEvent.ACTION_DOWN) touch.controller(event.getDeviceId());
         if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && loggedKeys.add(code)) {
             // Once per key code: what this device's buttons deliver.
             android.util.Log.i(TAG, "key " + android.view.KeyEvent.keyCodeToString(code) + " (" + code
-                + ") source 0x" + Integer.toHexString(event.getSource())
+                + ") scan " + event.getScanCode() + " source 0x" + Integer.toHexString(event.getSource())
                 + " device " + (event.getDevice() != null ? event.getDevice().getName() : "?"));
         }
         if (code == android.view.KeyEvent.KEYCODE_BUTTON_MODE || code == android.view.KeyEvent.KEYCODE_BACK) {
@@ -563,88 +685,93 @@ public class GameHostActivity extends SDLActivity {
             }
             return true;  // never passed on: Back must not close the game by itself
         }
-        // Quick keys (owner, 2026-12-04): hold Select, then the right stick up/down for brightness or the right/left
-        // bumper for volume up/down. Select is held back from the game while it is down; released without a quick
-        // key, the game gets the press then (a tap of Select still works, a moment later). The game polls the pad once a
-        // frame and the input layer keeps no latch, so a passed-on tap is held down for SELECT_TAP_MS; a hold with no
-        // quick key reaches the game after SELECT_HOLD_MS ("press Select to begin wave", hold Back for the scoreboard).
-        if (code == android.view.KeyEvent.KEYCODE_BUTTON_SELECT) {
-            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
-                if (event.getRepeatCount() == 0) {
-                    flushSelectUp();
-                    selectHeld = true; selectChord = false; selectPassed = false; selectDown = event;
-                    selectHandler.postDelayed(passSelect, SELECT_HOLD_MS);
-                }
-                return true;
-            }
-            if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
-                selectHeld = false;
-                selectHandler.removeCallbacks(passSelect);
-                if (selectPassed) {
-                    super.dispatchKeyEvent(event);
-                } else if (!selectChord && selectDown != null) {
-                    super.dispatchKeyEvent(selectDown);
-                    selectUp = event;
-                    selectHandler.postDelayed(sendSelectUp, SELECT_TAP_MS);
-                }
-                selectPassed = false;
-                selectDown = null;
-                return true;
-            }
-        }
-        // Volume on the bumpers (owner, 2026-12-04): right bumper up, left down. Brightness is on the right stick.
-        if (selectHeld && (code == android.view.KeyEvent.KEYCODE_BUTTON_R1 || code == android.view.KeyEvent.KEYCODE_BUTTON_L1)) {
-            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) quick.volume(code == android.view.KeyEvent.KEYCODE_BUTTON_R1 ? 1 : -1);
-            selectChord = true;
-            return true;
+        // Quick keys (owner, 2026-12-04; any buttons since 2026-12-26): QuickChord decides what the game may see.
+        boolean down = event.getAction() == android.view.KeyEvent.ACTION_DOWN;
+        if (down || event.getAction() == android.view.KeyEvent.ACTION_UP) {
+            boolean held = chord().held();
+            boolean taken = chord().key(event, QuickPad.id(event), down, event.getRepeatCount());
+            if (held && !chord().held()) catchUpWithSticks();
+            if (taken) return true;
         }
         return super.dispatchKeyEvent(event);
     }
 
-    private static final long SELECT_TAP_MS = 120, SELECT_HOLD_MS = 300;
-    private boolean selectHeld, selectChord, selectPassed;
-    private android.view.KeyEvent selectDown, selectUp;
-    private final android.os.Handler selectHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable passSelect = new Runnable() {
-        @Override public void run() {
-            if (selectHeld && !selectChord && selectDown != null) {
-                GameHostActivity.super.dispatchKeyEvent(selectDown);
-                selectPassed = true;
-            }
-        }
-    };
-    private final Runnable sendSelectUp = new Runnable() {
-        @Override public void run() {
-            android.view.KeyEvent up = selectUp;
-            selectUp = null;
-            if (up != null) GameHostActivity.super.dispatchKeyEvent(up);
-        }
-    };
-
-    /** A pending tap release goes out now (a new Select press, or the activity pausing). */
-    private void flushSelectUp() {
-        selectHandler.removeCallbacks(sendSelectUp);
-        sendSelectUp.run();
-    }
     private final QuickKeys quick = new QuickKeys(this);
-    private long stickStepAt;
+    private final android.os.Handler chordHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private QuickChord<android.view.KeyEvent> chord;
 
-    /** While Select is held: the right stick's up/down steps the brightness (the bumpers do volume, as keys). */
+    /** The player's quick keys, from the launcher (Settings > In game > Quick keys); the standard ones without it. */
+    private QuickChord<android.view.KeyEvent> chord() {
+        if (chord != null) return chord;
+        final QuickBinds binds = QuickBinds.parse(extra(QuickBinds.EXTRA));
+        android.util.Log.i(TAG, "Quick keys " + binds + (binds.isStandard() ? " (standard)" : ""));
+        final Runnable[] later = new Runnable[3];
+        chord = new QuickChord<android.view.KeyEvent>(binds, new QuickChord.Host<android.view.KeyEvent>() {
+            @Override public void send(android.view.KeyEvent event, boolean down) {
+                int want = down ? android.view.KeyEvent.ACTION_DOWN : android.view.KeyEvent.ACTION_UP;
+                GameHostActivity.super.dispatchKeyEvent(event.getAction() == want ? event : android.view.KeyEvent.changeAction(event, want));
+            }
+            @Override public void step(int role) {
+                if (role == QuickBinds.BRIGHT_UP || role == QuickBinds.BRIGHT_DOWN) quick.brightness(role == QuickBinds.BRIGHT_UP ? 1 : -1);
+                else quick.volume(role == QuickBinds.VOLUME_UP ? 1 : -1);
+            }
+            @Override public void after(int what, long ms) { chordHandler.postDelayed(later[what], ms); }
+            @Override public void cancel(int what) { chordHandler.removeCallbacks(later[what]); }
+        });
+        for (int i = 0; i < later.length; i++) {
+            final int what = i;
+            later[i] = new Runnable() { @Override public void run() { chord.later(what); } };
+        }
+        return chord;
+    }
+
+    /** Per pad: what is pushed on it, and its last event the game was not given. */
+    private final android.util.SparseIntArray padPushes = new android.util.SparseIntArray();
+    private final android.util.SparseArray<android.view.MotionEvent> padWaiting = new android.util.SparseArray<android.view.MotionEvent>();
+
+    /** While the held key is down nothing from the sticks, D-pad or triggers reaches the game; a push that is a quick key steps. */
     @Override
     public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
-        if (!selectHeld || (event.getSource() & android.view.InputDevice.SOURCE_JOYSTICK) != android.view.InputDevice.SOURCE_JOYSTICK) {
-            boolean taken = super.dispatchGenericMotionEvent(event);
-            if (gyro != null) gyro.afterMotion(event);
-            return taken;
+        if (touch != null && TouchControls.used(event)) touch.controller(event.getDeviceId());
+        if (!QuickPad.isStick(event)) return motionToGame(event);
+        int pad = event.getDeviceId(), all = 0;
+        padPushes.put(pad, QuickPad.pushed(event, padPushes.get(pad)));
+        for (int i = 0; i < padPushes.size(); i++) all |= padPushes.valueAt(i);
+        if (chord().motion(all)) {
+            android.view.MotionEvent old = padWaiting.get(pad);
+            if (old != null) old.recycle();
+            padWaiting.put(pad, android.view.MotionEvent.obtain(event));
+            return true;
         }
-        long now = android.os.SystemClock.uptimeMillis();
-        float stick = event.getAxisValue(android.view.MotionEvent.AXIS_RZ);   // right stick, vertical (down positive)
-        if (Math.abs(stick) > 0.6f && now - stickStepAt > 220) {
-            quick.brightness(stick < 0 ? 1 : -1);
-            stickStepAt = now;
-            selectChord = true;
+        int ours = chord().ourPushes();
+        if (ours == 0) return motionToGame(event);
+        // The held key was let go first and a quick key is still pushed: the game sees that one at rest.
+        android.view.MotionEvent rested = QuickPad.without(event, ours);
+        boolean taken = motionToGame(rested);
+        rested.recycle();
+        return taken;
+    }
+
+    private boolean motionToGame(android.view.MotionEvent event) {
+        boolean taken = super.dispatchGenericMotionEvent(event);
+        if (gyro != null) gyro.afterMotion(event);
+        return taken;
+    }
+
+    /** The held key was let go: the game learns where the sticks are now. One let go meanwhile stayed pushed for it. */
+    private void catchUpWithSticks() {
+        for (int i = 0; i < padWaiting.size(); i++) {
+            android.view.MotionEvent event = padWaiting.valueAt(i), rested = QuickPad.without(event, chord().ourPushes());
+            motionToGame(rested);
+            rested.recycle();
+            event.recycle();
         }
-        return true;   // nothing reaches the game while Select is held
+        padWaiting.clear();
+    }
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (touch != null && touch.touch(event)) return true;
+        return super.dispatchTouchEvent(event);
     }
 
     @Override
@@ -654,6 +781,10 @@ public class GameHostActivity extends SDLActivity {
             return;
         }
         sessionPanelOpen = false;
+        if (data != null && data.hasExtra(TouchConfig.PREFIX + "mode") && touch != null) {
+            touch.apply(TouchConfig.read(data));
+            editTouchOnResume = data.getBooleanExtra(TouchConfig.PREFIX + "edit", false);
+        }
         if (resultCode != RESULT_END_SESSION) EnSurface.panel(false);
         // Gyro aim tuned in the panel: the new mode and sensitivity take over as the game resumes (onResume).
         if (data != null && data.hasExtra("en.gyro_aim")) {
@@ -713,6 +844,7 @@ public class GameHostActivity extends SDLActivity {
         ArrayList<File> found = new ArrayList<File>();
         collect(inbox, found);
         String prefix = inbox.getAbsolutePath() + "/";
+        long started = System.currentTimeMillis() - 2000;
         int done = 0;
         try {
             for (File file : found) {
@@ -738,12 +870,53 @@ public class GameHostActivity extends SDLActivity {
                 }
                 ++done;
             }
+            renameGow1Checkpoint(content, aside, started);
         } catch (IOException e) {
             android.util.Log.w(TAG, "Save import stopped, inbox kept: " + e.getMessage());
             return;
         }
         deleteTree(inbox);
         android.util.Log.i(TAG, "Save import: " + done + " item(s) taken in");
+    }
+
+    // Gears of War keeps its checkpoint as 00000001/default_checkpoint.sav/<the first three letters of
+    // the player's name> ("Use" for "User", "PLA" for "PLAYERONE") and opens only the file of the player
+    // now playing. A checkpoint from another emulator or console carries that profile's letters, so it
+    // was taken in but never opened: Continue loaded the player's old checkpoint instead (XenDroid
+    // save, player report 2026-12-16). The newest file just taken in becomes this player's; the one it
+    // replaces is moved aside like any other.
+    private void renameGow1Checkpoint(File content, File aside, long started) throws IOException {
+        if (!"4D5307D5".equalsIgnoreCase(titleId)) {
+            return;
+        }
+        File folder = new File(content, titleId + "/00000001/default_checkpoint.sav");
+        String player = extra("en.player_name");
+        String name = player != null && player.matches("[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*") && player.length() <= 15
+            ? player : "User";
+        String own = name.substring(0, Math.min(3, name.length()));
+        File[] files = folder.listFiles();
+        File newest = null;
+        for (File f : files == null ? new File[0] : files) {
+            if (f.isFile() && f.lastModified() >= started && (newest == null || f.lastModified() > newest.lastModified())) {
+                newest = f;
+            }
+        }
+        if (newest == null || newest.getName().equals(own)) {
+            return;
+        }
+        File target = new File(folder, own);
+        if (target.isFile()) {
+            File kept = new File(aside, titleId + "/00000001/default_checkpoint.sav/" + own);
+            if (kept.exists()) kept = new File(kept.getPath() + ".old");
+            kept.getParentFile().mkdirs();
+            if (!target.renameTo(kept)) {
+                throw new IOException("cannot move the checkpoint " + own + " aside");
+            }
+        }
+        if (!newest.renameTo(target)) {
+            throw new IOException("cannot rename the checkpoint " + newest.getName());
+        }
+        android.util.Log.i(TAG, "Save import: checkpoint " + newest.getName() + " is now " + own);
     }
 
     private static void collect(File folder, ArrayList<File> out) {
@@ -1195,6 +1368,7 @@ public class GameHostActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (touch != null) touch.close();
         if (unlockShown != null) { try { unregisterReceiver(unlockShown); } catch (RuntimeException ignored) {} unlockShown = null; }
         // Closed in the middle of the fade: the end action may never run, so the pictures go here.
         if (loading != null) { loading.release(); loading = null; }
@@ -1279,17 +1453,20 @@ public class GameHostActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        if (touch != null) touch.resume(false);
         // Away from the game (Home, another app, screen off): the loading music stops with it, not in the background.
         endLoadingMusic(true);
-        // Select must not stay down in the game while the player is away.
-        selectHandler.removeCallbacks(passSelect);
-        flushSelectUp();
-        if (selectPassed && selectDown != null) {
-            super.dispatchKeyEvent(android.view.KeyEvent.changeAction(selectDown, android.view.KeyEvent.ACTION_UP));
-        }
-        selectHeld = false; selectPassed = false; selectDown = null;
+        letGoOfQuickKeys();
         if (gyro != null) gyro.stop();
         super.onPause();
+    }
+
+    /** The quick keys' held key must not stay down in the game while the player is away. */
+    private void letGoOfQuickKeys() {
+        if (chord != null) chord.reset();
+        padPushes.clear();
+        for (int i = 0; i < padWaiting.size(); i++) padWaiting.valueAt(i).recycle();
+        padWaiting.clear();
     }
 
     /**
@@ -1297,8 +1474,25 @@ public class GameHostActivity extends SDLActivity {
      * "en.gyro_aim" is "aim" (while the left trigger is held) or "always", "en.gyro_gain" the stick per rad/s.
      */
     private org.libsdl.app.GyroAim gyro;
+    void pauseTouchGyro(boolean paused) {
+        if (gyro == null) return;
+        if (paused) gyro.stop();
+        else if (hasWindowFocus() && !sessionPanelOpen) gyro.start();
+    }
     /** Set once the player changes gyro aim in the session panel during this game; until then the launch extras hold. */
     private String gyroMode, gyroGain;
+
+    /**
+     * Where the game is, for the touch controls: fewer of them in the front-end menus and in a cutscene. The
+     * caller is the engine (the SDK's patch; an engine without it never calls this and nothing changes), on SDL's
+     * own thread, whenever the place or the cutscene state changes, before or after the touch layer exists.
+     * place is the label the engine logs ("Package / Level"; at a map load a package's name alone for a moment),
+     * and may be null or empty. Never throws: it only posts to the main thread, where TouchControls keeps the
+     * last word, waits for it to settle and decides (TouchPolicy.state, TouchPolicy.Settle).
+     */
+    public static void onGameState(String place, boolean cinematic) {
+        try { TouchControls.gameState(place, cinematic); } catch (Throwable ignored) {}
+    }
 
     @Override
     protected void onResume() {
@@ -1309,13 +1503,18 @@ public class GameHostActivity extends SDLActivity {
             try { gain = Float.parseFloat(String.valueOf(gyroMode != null ? gyroGain : extra("en.gyro_gain"))); } catch (NumberFormatException ignored) {}
             gyro = new org.libsdl.app.GyroAim(this, mode, Math.max(0.1f, Math.min(2f, gain)));
         }
-        if (gyro != null) gyro.start();
+        if (gyro != null && (touch == null || !touch.editing())) gyro.start();
+        if (touch != null) {
+            touch.resume(!sessionPanelOpen && loading == null);
+            if (editTouchOnResume) { editTouchOnResume = false; touch.edit(); }
+        }
     }
 
     private void endLoadingView() {
         endLoadingMusic(false);
         final LoadingView v = loading;
         loading = null;
+        if (touch != null) touch.resume(hasWindowFocus() && !sessionPanelOpen);
         if (v == null) return;
         v.animate().alpha(0f).setDuration(180).withEndAction(new Runnable() {
             @Override

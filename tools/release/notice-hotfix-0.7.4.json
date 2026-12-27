@@ -1,0 +1,45 @@
+{
+ "id": "hotfix-0.7.4-touch",
+ "url": "https://oxideshift.com/",
+ "until": "2027-01-10",
+ "eyebrow": {
+  "en": "Hotfix 0.7.4",
+  "es": "Corrección 0.7.4",
+  "pt": "Correção 0.7.4",
+  "fr": "Correctif 0.7.4",
+  "pl": "Poprawka 0.7.4",
+  "ru": "Исправление 0.7.4",
+  "ko": "핫픽스 0.7.4",
+  "zh": "修正 0.7.4"
+ },
+ "title": {
+  "en": "Touch controls fixed in cutscenes",
+  "es": "Controles táctiles corregidos en las escenas",
+  "pt": "Controles de toque corrigidos nas cenas",
+  "fr": "Commandes tactiles corrigées dans les cinématiques",
+  "pl": "Naprawione sterowanie dotykowe w przerywnikach",
+  "ru": "Сенсорное управление в роликах исправлено",
+  "ko": "컷신 중 터치 조작 수정",
+  "zh": "過場中的觸控按鍵已修正"
+ },
+ "text": {
+  "en": "Emergence Native 0.7.4 is out. If the touch controls leave the screen in a part you can still play, swipe up to bring them back. Judgment now shows its own button pictures. Update the app from Settings.",
+  "es": "Ya está Emergence Native 0.7.4. Si los controles táctiles desaparecen en una parte que aún puedes jugar, desliza hacia arriba para recuperarlos. Judgment muestra ahora sus propios iconos. Actualiza la app desde Ajustes.",
+  "pt": "O Emergence Native 0.7.4 saiu. Se os controles de toque sumirem em uma parte que ainda dá para jogar, deslize para cima para trazê-los de volta. Judgment agora mostra seus próprios ícones. Atualize o app em Configurações.",
+  "fr": "Emergence Native 0.7.4 est sorti. Si les commandes tactiles disparaissent dans un passage encore jouable, glissez vers le haut pour les retrouver. Judgment affiche désormais ses propres icônes. Mettez l'appli à jour dans Réglages.",
+  "pl": "Wyszło Emergence Native 0.7.4. Jeśli sterowanie dotykowe zniknie we fragmencie, w którym nadal grasz, przesuń w górę, aby je przywrócić. Judgment pokazuje teraz własne ikony. Zaktualizuj aplikację w Ustawieniach.",
+  "ru": "Вышла версия Emergence Native 0.7.4. Если сенсорное управление пропало там, где ещё можно играть, проведите вверх, чтобы вернуть его. В Judgment теперь свои значки кнопок. Обновите приложение в Настройках.",
+  "ko": "Emergence Native 0.7.4가 나왔습니다. 아직 플레이할 수 있는 구간에서 터치 조작이 사라지면 위로 밀어 다시 불러오세요. Judgment는 이제 전용 버튼 그림을 보여 줍니다. 설정에서 앱을 업데이트하세요.",
+  "zh": "Emergence Native 0.7.4 已推出。若觸控按鍵在仍可遊玩的段落消失，向上滑動即可叫回。Judgment 現在顯示自己的按鍵圖示。請在設定中更新應用程式。"
+ },
+ "button": {
+  "en": "Open the website",
+  "es": "Abrir el sitio web",
+  "pt": "Abrir o site",
+  "fr": "Ouvrir le site",
+  "pl": "Otwórz stronę",
+  "ru": "Открыть сайт",
+  "ko": "웹사이트 열기",
+  "zh": "開啟網站"
+ }
+}

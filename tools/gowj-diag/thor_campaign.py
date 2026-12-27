@@ -42,6 +42,8 @@ def tool(*args):
 
 
 def main():
+    import device_guard
+    device_guard.retired("thor_campaign.py", "it leaves en_args.txt on the device for the whole run; it replaces or deletes the save folder; it starts, ends or sleeps the device without checking whose game is running")
     args = sys.argv[1:]
     first, last, seconds, floor, extra = 0, 10 ** 6, 60, 25, "--gpu.vulkan.hitch_log_ms=34"
     move = ["--move"] if "--move" in args else []  # walk, turn and fire while recording (bench.py --move)

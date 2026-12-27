@@ -1,0 +1,62 @@
+Subject: Mali defaults: EN_HOLD_WHOLE, EN_FAST_REGISTERS, EN_CHECK_HASH; EN_ARM_MORE for one title's line
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0308)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: with 0305 to 0308 three cold walks in Gears 3 had no garbage frame, and 0306 took Gears 2's Free Parking from
+ about 22.4 to 24 fps (one run each); both on the Mali tablet, both only with EN_ARM=1 on ARM's own driver.
+ EN_ARM_MORE=<name>:<value>,... sets further switches there, and only there, for one title: Gears 2's paced waits and
+ late blanks have not been run in the other titles. Everything stays as it was without EN_ARM=1 or on another chip.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 3248d33..ab288af 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -379,21 +379,40 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+         {"EN_SHMEM_BARRIER", "1", false},     {"EN_ARM_DRIVER_CHECK", "1", true},
+         // Not EN_VERTEX_WAITS=narrow (SDK 0298): with it the GPU hangs in Gears 2's hospital.
+         {"EN_FAST_PIXELS", "75", true},       {"EN_PRELOAD_HOLD", "open", true},
+-        {"EN_SAVE_CACHE", "1", true}};
++        {"EN_SAVE_CACHE", "1", true},         {"EN_HOLD_WHOLE", "1", true},
++        {"EN_FAST_REGISTERS", "1", true},     {"EN_CHECK_HASH", "1", true}};
+     std::string en_line;
+-    for (const EnDefault& d : kDefaults) {
+-      if (d.own_driver_only && !own_driver) {
+-        continue;
+-      }
+-      const char* const now = std::getenv(d.name);
+-      en_line += std::string(" ") + d.name + "=" + (now ? now : d.value) + (now ? " (given)" : "");
++    const auto en_default = [&en_line](const char* name, const char* value) {
++      const char* const now = std::getenv(name);
++      en_line += std::string(" ") + name + "=" + (now ? now : value) + (now ? " (given)" : "");
+       if (!now) {
+ #if defined(_WIN32)
+-        _putenv_s(d.name, d.value);
++        _putenv_s(name, value);
+ #else
+-        setenv(d.name, d.value, 0);
++        setenv(name, value, 0);
+ #endif
+       }
++    };
++    for (const EnDefault& d : kDefaults) {
++      if (!d.own_driver_only || own_driver) {
++        en_default(d.name, d.value);
++      }
++    }
++    // SDK 0309, EN_ARM_MORE=<name>:<value>[,<name>:<value>...]: further ones for one title's pack line,
++    // on ARM's own driver only. Names have to begin with EN_.
++    if (const char* const more = std::getenv("EN_ARM_MORE"); more && own_driver) {
++      const std::string list = more;
++      for (size_t at = 0; at < list.size();) {
++        const size_t end = std::min(list.find(',', at), list.size());
++        const std::string one = list.substr(at, end - at);
++        const size_t colon = one.find(':');
++        if (colon != std::string::npos && one.rfind("EN_", 0) == 0) {
++          en_default(one.substr(0, colon).c_str(), one.substr(colon + 1).c_str());
++        } else {
++          REXUI_WARN("EN ARM: '{}' in EN_ARM_MORE is not <EN_name>:<value>", one);
++        }
++        at = end + 1;
++      }
+     }
+     REXUI_INFO("EN ARM: a Mali chip, {} driver:{}", own_driver ? "ARM's own" : "another", en_line);
+   }

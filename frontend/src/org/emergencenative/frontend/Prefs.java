@@ -6,6 +6,8 @@ import android.content.SharedPreferences;
 
 /** The frontend's own preferences. Games keep their own files, saves and settings. */
 final class Prefs {
+    // TouchConfig keeps touch settings in "touch", and the host owns "touch-layout-v2". They stay on this
+    // device, outside the profile backup's KEPT keys. Launch extras/activity results cross the process boundary.
     /**
      * Developer reset, for filming or testing the first start without reinstalling games: when the file
      * first-run-again sits in the app's external files folder (only adb or the app itself can write there), every
@@ -45,6 +47,8 @@ final class Prefs {
     /** When the player last chose End session in the panel over a game (wall clock, ms). */
     static final String SESSION_ENDED = "sessionEnded";
     static final String REDUCE_MOTION = "reduceMotion";
+    /** The launcher's size: 0 = fitted to the screen by itself, 1..4 = one of Ui.SIZES chosen by the player. */
+    static final String INTERFACE_SIZE = "interfaceSize";
     static final String SIMPLE_ART = "simpleArt";
     static final String LOWER_BLACK = "lowerBlack";
     static final String LOWER_ALWAYS_CONTROLS = "lowerAlwaysControls";
@@ -56,6 +60,8 @@ final class Prefs {
     static final String PERF_NOTICE = "perfNotice";
     /** The launcher version whose "updated" note the player has seen (or that they started on: see WhatsNew). */
     static final String NEWS_SEEN = "newsSeen";
+    /** The id of the last notice from the update list that was shown (Notice). */
+    static final String NOTICE_SEEN = "noticeSeen";
     /** Menu music on or off; on unless the player says otherwise. */
     static final String MENU_MUSIC = "menuMusic";
     /** How loud the menu music is, 0 to 100; MUSIC_DEFAULT unless the player changes it. */
@@ -95,12 +101,22 @@ final class Prefs {
     static final String DRIVER = "driver";
     /** The games' own motion blur in cutscenes (never in play). Off unless the player turns it on (owner, 2026-12-04). */
     static final String CINEMATIC_BLUR = "cinematicBlur";
+    /** Bot teammates in Horde, per game: this key followed by the game id. */
+    static final String HORDE_BOTS = "hordeBots_";
     /**
      * How the games' 16:9 picture meets a screen of another shape (players asked, GitHub #2 and two reports,
      * 2026-12-09): "fit" (whole picture, black bars), "zoom" (fills more, trimming no more than the 10% edge the
      * games keep clear of their HUD) or "stretch" (fills the screen, shapes widened). Fit unless the player chooses.
      */
     static final String SCREEN_FIT = "screenFit";
+
+    /**
+     * Split-screen with a second controller (off by default, 2026-12-15): off, every controller drives player 1, so a
+     * handheld whose built-in pad shows as two devices works whichever one the game would have listened to.
+     */
+    static final String SPLIT_PADS = "splitPads";
+    /** The quick keys' buttons, as QuickBinds writes them; absent: the standard ones. Not backed up: another device has other buttons. */
+    static final String QUICK_KEYS = "quickKeys";
 
     /**
      * Gyro aim (owner, 2026-12-09: detected, "defaulted to off"): "off", "aim" (while the left trigger is held) or
@@ -152,17 +168,23 @@ final class Prefs {
     /** The folder the player chose for backups (a document-tree address), automatic backups on or off, and when the last one ran. */
     /** Where the games' working copies live: 0 this device, 1 the microSD card (Games.base). Chosen in the walkthrough. */
     static final String GAME_STORAGE = "gameStorage";
-    /** Whether to look for (and install) RAAM's Shadow too: absent until asked in the walkthrough, then true or false. */
+    /**
+     * Whether to look for (and install) add-ons too, RAAM's Shadow and the map packs: absent until asked in the
+     * walkthrough, then true or false. The key keeps its first name, from when RAAM's Shadow was the only one.
+     */
     static final String RAAM_LOOK = "raamLook";
 
-    /** RAAM's Shadow is wanted unless the player said no. */
+    /** Add-ons are wanted unless the player said no. */
     static boolean raamWanted(Context c) { return get(c).getBoolean(RAAM_LOOK, true); }
+
+    /** Add-ons found on the device that the player has been asked about once ("gow3/fenix"): not asked again. */
+    static final String ADDONS_OFFERED = "addonsOffered";
     static final String BACKUP_TREE = "backupTree", BACKUP_AUTO = "backupAuto", BACKUP_LAST = "backupLast";
     /** The first-run walkthrough has been seen (or skipped). */
     static final String TOUR_DONE = "tourDone";
 
     /** Updates: where the signed list is read from (testing only; absent = the pack host this build carries) and when it was last read. */
-    static final String UPDATE_INDEX = "updateIndex", UPDATE_CHECKED = "updateChecked";
+    static final String UPDATE_INDEX = "updateIndex", UPDATE_CHECKED = "updateChecked", UPDATE_NEWEST = "updateNewest";
 
     /** Key art fetched from IGDB (on unless turned off), IGDB having refused once, and the player's own SteamGridDB key. */
     static final String ONLINE_ART = "onlineArt", ONLINE_ART_FAILED = "onlineArtFailed", SGDB_KEY = "sgdbKey";

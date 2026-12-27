@@ -1,0 +1,216 @@
+Subject: EN_SAVE_CACHE=1: keep the driver's compiled pipelines without End session
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0275)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: a pipeline seen for the first time costs 70 to 90 ms on the Mali tablet, and the driver's cache
+ file is written at the start and at End session only, so a session that is swiped away or closed by Android
+ loses all it compiled. EN_SAVE_CACHE=1 writes the file when the game goes to the background and when a map
+ load starts (titles that call rex::perf::MapLoadStarting: Gears 2 and 3; at most once a minute), only when
+ pipelines were made since the last save, on a thread of its own with low priority. Nothing waits for it, the
+ window's lock included. EN_ARM=1 sets it on ARM's own Mali driver only. Unset: no thread and no saves; the
+ lock the saves already take is now also held while the cache is loaded at the start or destroyed.
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+index f9336da..b606e31 100644
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -116,6 +116,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+   virtual void ClearCaches();
+   /** The driver's pipeline cache to its file, now; any thread. */
+   virtual void SaveCachesNow() {}
++  /** SDK 0276: the same soon, when that is switched on; never waits for it. */
++  virtual void SaveCachesSoon() {}
+   virtual void InvalidateGPUMemory();
+ 
+   // "Desired" is for the external thread managing the post processing effect.
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+index 221c974..c3cb87d 100644
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -123,6 +123,9 @@ void XenosGraphicsDriverBase::SuspendSurface() {
+     presentation_->Detach();
+   }
+   REXGPU_INFO("Presentation suspended: the window's surface is gone");
++  if (command_processor_) {
++    command_processor_->SaveCachesSoon();  // SDK 0276
++  }
+ }
+ 
+ void XenosGraphicsDriverBase::SaveCachesNow() {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 1b3e8ac..8529760 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -376,7 +376,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+         {"EN_START_SHADERS", "1", false},     {"EN_2X_DEPTH_SLOPE", "50", false},
+         {"EN_ARM_DRIVER_CHECK", "1", true},
+         {"EN_FAST_PIXELS", "75", true},       {"EN_VERTEX_WAITS", "narrow", true},
+-        {"EN_PRELOAD_HOLD", "open", true}};
++        {"EN_PRELOAD_HOLD", "open", true},    {"EN_SAVE_CACHE", "1", true}};
+     std::string en_line;
+     for (const EnDefault& d : kDefaults) {
+       if (d.own_driver_only && !own_driver) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+index c3429ee..d3eebe2 100644
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -133,6 +133,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+       pipeline_cache_->SaveDriverPipelineCacheNow();
+     }
+   }
++  void SaveCachesSoon() override {  // SDK 0276
++    if (pipeline_cache_) {
++      pipeline_cache_->EnRequestCacheSave(true);
++    }
++  }
+   void InvalidateGPUMemory() override;
+   void InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
+                                bool blocking) override;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index de01a1c..7018a0c 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -27,6 +27,7 @@
+ #endif
+ #if defined(__linux__)
+ #include <sys/prctl.h>
++#include <sys/resource.h>
+ #endif
+ #include <filesystem>
+ #include <fstream>
+@@ -364,6 +365,16 @@ bool VulkanPipelineCache::Initialize() {
+     REX_ASSERT(early_thread_ != nullptr);
+     early_thread_->SetName("Vulkan Early Shaders");
+   }
++  // SDK 0276, EN_SAVE_CACHE=1 (unset: no thread, nothing changes).
++  if (const char* const en_save = std::getenv("EN_SAVE_CACHE"); en_save && en_save[0] == '1') {
++    en_save_map_generation_ = rex::perf::MapGeneration();
++    en_save_stop_ = false;
++    en_save_thread_ = rex::platform::Thread::Create({}, [this]() { EnSaveThread(); });
++    REX_ASSERT(en_save_thread_ != nullptr);
++    en_save_thread_->SetName("Vulkan Cache Save");
++    en_save_enabled_.store(true, std::memory_order_release);
++    REXGPU_INFO("EN cache save: when a map load starts and when the game goes to the background");
++  }
+   rex::perf::EarlyShadersWanted(early_shaders_);
+ 
+   return true;
+@@ -1030,6 +1041,8 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
+ 
+ void VulkanPipelineCache::LoadDriverPipelineCache(const std::filesystem::path& path) {
+   DestroyDriverPipelineCache();
++  // SDK 0276: the save thread and the host's own save may ask meanwhile.
++  std::lock_guard<std::mutex> save_lock(driver_pipeline_cache_save_lock_);
+   driver_pipeline_cache_path_ = path;
+   std::error_code error;
+   std::filesystem::create_directories(path.parent_path(), error);
+@@ -1133,6 +1146,7 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+ }
+ 
+ void VulkanPipelineCache::DestroyDriverPipelineCache() {
++  std::lock_guard<std::mutex> save_lock(driver_pipeline_cache_save_lock_);  // SDK 0276
+   if (driver_pipeline_cache_ == VK_NULL_HANDLE) {
+     return;
+   }
+@@ -1194,6 +1208,12 @@ void VulkanPipelineCache::EndSubmission() {
+     }
+   }
+ 
++  if (en_save_thread_) {  // SDK 0276
++    if (const u32 generation = rex::perf::MapGeneration(); generation != en_save_map_generation_) {
++      en_save_map_generation_ = generation;
++      EnRequestCacheSave(false);
++    }
++  }
+   if (map_release_) {
+     map_generation_ = rex::perf::MapGeneration();
+     if (map_generation_ != map_released_through_) {
+@@ -1317,7 +1337,58 @@ void VulkanPipelineCache::ReleaseEarlierMaps() {
+           .count());
+ }
+ 
++void VulkanPipelineCache::EnRequestCacheSave(bool background) {
++  if (!en_save_enabled_.load(std::memory_order_acquire)) {
++    return;
++  }
++  {
++    std::lock_guard<std::mutex> lock(en_save_lock_);
++    (background ? en_save_background_ : en_save_map_) = true;
++  }
++  en_save_cond_.notify_one();
++}
++
++void VulkanPipelineCache::EnSaveThread() {
++#if defined(__linux__)
++  setpriority(PRIO_PROCESS, 0, 10);  // this thread only
++#endif
++  std::chrono::steady_clock::time_point last_save{};
++  bool saved_before = false;
++  std::unique_lock<std::mutex> lock(en_save_lock_);
++  while (true) {
++    en_save_cond_.wait(lock, [this] { return en_save_stop_ || en_save_map_ || en_save_background_; });
++    if (en_save_stop_) {
++      return;
++    }
++    const bool background = en_save_background_;
++    en_save_map_ = en_save_background_ = false;
++    lock.unlock();
++    const u64 made = driver_pipeline_cache_new_.load(std::memory_order_relaxed);
++    const auto now = std::chrono::steady_clock::now();
++    // A map load at most once a minute; the background always, it may be the last chance.
++    if (made && (background || !saved_before || now - last_save >= std::chrono::seconds(60))) {
++      REXGPU_INFO("EN cache save: {}, {} pipelines made since the last one",
++                  background ? "the game went to the background" : "a map load started", made);
++      SaveDriverPipelineCache();
++      last_save = now;
++      saved_before = true;
++    }
++    lock.lock();
++  }
++}
++
+ void VulkanPipelineCache::Shutdown() {
++  // SDK 0276: before the save below, and before the driver's cache goes away.
++  if (en_save_thread_) {
++    en_save_enabled_.store(false, std::memory_order_release);
++    {
++      std::lock_guard<std::mutex> lock(en_save_lock_);
++      en_save_stop_ = true;
++    }
++    en_save_cond_.notify_one();
++    rex::platform::Wait(en_save_thread_.get(), false);
++    en_save_thread_.reset();
++  }
+   // The early-shader thread first: it hands work to the creation threads.
+   rex::perf::EarlyShadersWanted(false);
+   if (early_thread_) {
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index 03cefcb..d7e0870 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -143,6 +143,9 @@ class VulkanPipelineCache {
+   /** The driver's pipeline cache to its file, now; any thread (a host about to end the process
+    * without Shutdown). */
+   void SaveDriverPipelineCacheNow() { SaveDriverPipelineCache(); }
++  /** SDK 0276, EN_SAVE_CACHE=1: the same soon, on a low-priority thread of its own, when pipelines
++   * were made since the last save; any thread, never waits for the save. */
++  void EnRequestCacheSave(bool background);
+   /**
+    * SDK 0239, EN_FAST_PIXELS bit 64: the pipeline ConfigurePipeline has just chosen, made once more
+    * with the number formats of the bound textures built in, when that one is ready; the given one
+@@ -682,6 +685,16 @@ class VulkanPipelineCache {
+   std::mutex driver_pipeline_cache_save_lock_;
+   std::atomic<u64> driver_pipeline_cache_new_{0};
+   std::chrono::steady_clock::time_point driver_pipeline_cache_saved_at_{};
++  // SDK 0276, EN_SAVE_CACHE=1.
++  void EnSaveThread();
++  std::unique_ptr<rex::platform::Thread> en_save_thread_;
++  std::atomic<bool> en_save_enabled_{false};
++  std::mutex en_save_lock_;
++  std::condition_variable en_save_cond_;
++  bool en_save_stop_ = false;
++  bool en_save_map_ = false;
++  bool en_save_background_ = false;
++  u32 en_save_map_generation_ = 0;  // command processor thread
+ 
+   mutable std::mutex creation_request_lock_;
+   std::condition_variable creation_request_cond_;

@@ -97,19 +97,42 @@ final class SettingsHub {
             }
             case LOOK: return new String[]{effects(sp) + T.t(" effects"), Ui.fps + " fps"};
             case PLAYING: return new String[]{sp.getBoolean(Prefs.OVERLAY_RIGHT, false) ? T.t("Overlay on the right") : T.t("Overlay on the left"),
-                    a.dual || Screens.secondDisplay(a) ? (sp.getBoolean(Prefs.LOWER_BLACK, false) ? T.t("Lower screen goes black") : T.t("Lower screen dims")) : T.t("Quick keys on Select")};
+                    a.dual || Screens.secondDisplay(a) ? (sp.getBoolean(Prefs.LOWER_BLACK, false) ? T.t("Lower screen goes black") : T.t("Lower screen dims")) : String.format(T.t("Quick keys on %s"), QuickKeysPage.name(QuickKeysPage.binds(a).get(org.emergencenative.host.QuickBinds.HOLD)))};
             case PLAYER: {
                 String who = Prefs.cleanName(sp.getString(Prefs.PLAYER_NAME, ""));
                 return new String[]{(who.isEmpty() ? T.t("No name yet") : who) + "  ·  " + Games.languageName(T.chosen(a)), T.t("Sharing: ") + sharing(sp).toLowerCase(Locale.ROOT)};
             }
             case HELP: {
                 int waiting = Packs.waiting(a);
-                return new String[]{T.t("Fix or report"), waiting == 0 ? (sp.getBoolean(Prefs.AUTO_DOWNLOADS, true) ? T.t("Up to date, updates automatic") : T.t("Up to date")) : waiting == 1 ? T.t("1 update ready") : waiting + " " + T.t("updates ready")};
+                return new String[]{T.t("Fix or report"), waiting == 0 ? T.t("Up to date") : waiting == 1 ? T.t("1 update ready") : waiting + " " + T.t("updates ready")};
             }
             case FIX_PICTURE: return new String[]{T.t("Black, or wrong colours:"), T.t("try another driver")};
             case FIX_CLOSES: return new String[]{T.t("At the start, or while you play:"), T.t("a fix for each")};
             case FIX_SLOW: return new String[]{T.t("Lower the quality"), T.t("one step")};
             default: return new String[]{"", ""};
+        }
+    }
+
+    /**
+     * For a plate too small to say both lines whole (the lower screen's plates hold two rows; Russian, Spanish and
+     * French run long): each line's shorter forms, in the order they are tried. "" leaves the line out, which gives
+     * the other line both rows. Only texts the launcher already has. A line with no entry is always shown whole.
+     */
+    static String[][] shorter(MainActivity a, String id) {
+        SharedPreferences sp = Prefs.get(a);
+        switch (id) {
+            // "High" for "Recommended: High"; the blur line goes when it is the one that overruns
+            case PICTURE: return new String[][]{{Graphics.name(Graphics.effective(a))}, {""}};
+            case SOUND: return new String[][]{null, {""}};
+            case LOOK: return new String[][]{{effects(sp)}, null};
+            case PLAYING: return new String[][]{null, {""}};
+            case PLAYER: {
+                String who = Prefs.cleanName(sp.getString(Prefs.PLAYER_NAME, ""));
+                return new String[][]{{who.isEmpty() ? Games.languageName(T.chosen(a)) : who}, {""}};
+            }
+            // whether updates wait is what this plate is read for: "Fix or report" gives way first
+            case HELP: return new String[][]{{""}, null};
+            default: return null;
         }
     }
 
@@ -126,10 +149,12 @@ final class SettingsHub {
                     {T.t("Motion blur"), onOff(sp.getBoolean(Prefs.CINEMATIC_BLUR, false)), ""}};
             case DRIVERS: {
                 int n = fitting(a);
-                return new String[][]{
-                        {T.t("In use"), Drivers.name(a, Drivers.effective(a)), Drivers.AUTO.equals(Drivers.chosen(a)) ? T.t("recommended") : ""},
-                        {T.t("Your chip"), chip(a), ""},
-                        {T.t("Made for your chip"), String.valueOf(n), n == 0 ? "" : T.t("to download")}};
+                String[] use = {T.t("In use"), Drivers.name(a, Drivers.effective(a)), Drivers.AUTO.equals(Drivers.chosen(a)) ? T.t("recommended") : ""};
+                String[] chip = {T.t("Your chip"), chip(a), ""};
+                // None offered for this chip: a "0" there read as "nothing works for your chip" while the driver
+                // that came with the launcher is in use and working. The row is only shown when it has something.
+                if (n == 0) return new String[][]{use, chip};
+                return new String[][]{use, chip, {T.t("Made for your chip"), String.valueOf(n), T.t("to download")}};
             }
             case SOUND: {
                 boolean music = sp.getBoolean(Prefs.MENU_MUSIC, true);
@@ -153,7 +178,7 @@ final class SettingsHub {
                     r.add(new String[]{T.t("Lower screen"), sp.getBoolean(Prefs.LOWER_BLACK, false) ? T.t("Black") : T.t("Dims"), ""});
                     r.add(new String[]{T.t("Session controls"), sp.getBoolean(Prefs.LOWER_ALWAYS_CONTROLS, false) ? T.t("Always") : T.t("On touch"), ""});
                 }
-                r.add(new String[]{T.t("Quick keys"), "Select", T.t("hold")});
+                r.add(new String[]{T.t("Quick keys"), QuickKeysPage.name(QuickKeysPage.binds(a).get(org.emergencenative.host.QuickBinds.HOLD)), T.t("hold")});
                 return r.toArray(new String[0][]);
             }
             case PLAYER: {
@@ -249,6 +274,8 @@ final class SettingsHub {
         final String id;
         private final String title, number;
         private String[] lines;
+        /** Per line, its shorter forms in order, for a plate too small for the whole (see fit()); null: none. */
+        private String[][] shorter;
         private String cta;                 // the banner's call on its right edge, or null
         private final boolean banner;
         private final Path mark, placed = new Path(), shape = new Path();
@@ -264,6 +291,7 @@ final class SettingsHub {
             this.a = a; this.id = id; this.number = number; this.banner = banner;
             title = title(id);
             lines = summary(a, id);
+            shorter = shorter(a, id);
             mark = motif(id);
             setBackground(new Plate(Plate.CARD).cut(banner ? 12 : 14));
             Kit.pressable(this);
@@ -274,7 +302,7 @@ final class SettingsHub {
         private boolean quiet;
         /** A plate outside Settings: the mechanism above does not follow it. */
         Card quiet() { quiet = true; return this; }
-        Card lines(String a, String b) { lines = new String[]{a, b}; return this; }
+        Card lines(String a, String b) { lines = new String[]{a, b}; shorter = null; rows = null; return this; }
         Card cta(String label) { cta = label; return this; }
 
         @Override protected void onMeasure(int w, int h) {
@@ -455,10 +483,20 @@ final class SettingsHub {
 
             body(Ui.dpf(13));
             text.setColor(Ui.SECOND);
-            for (String line : lines) {
-                if (line == null || line.isEmpty()) continue;
-                y += Ui.dpf(17.5f);
-                c.drawText(android.text.TextUtils.ellipsize(line, text, room, android.text.TextUtils.TruncateAt.END).toString(), left, y, text);
+            // The lines are fitted, never cut and never in the bar's place (Thor, 2026-12-24: Russian lines ended in
+            // dots, and a third row stood where the reload bar belongs). The plate has a budget of rows that leaves
+            // the bar its room: two on the lower screen. A long line may take a second row at a space; when the whole
+            // does not fit the budget, the line that overruns gives way to its shorter form or is left out (fit()).
+            float step = Ui.dpf(17.5f);
+            int budget = Math.max(1, (int) ((h - Ui.dpf(19) - y) / step));
+            if (rows == null || rowsRoom != room || rowsBudget != budget) {
+                rows = fit(room, budget);
+                rowsRoom = room; rowsBudget = budget;
+            }
+            body(Ui.dpf(13) * rowsScale);
+            for (String row : rows) {
+                y += step;
+                c.drawText(row, left, y, text);
             }
 
             // The reload bar: the marker runs to the sweet spot as the cursor lands, and goes green there.
@@ -473,6 +511,66 @@ final class SettingsHub {
                 p.setColor(f > 0.92f ? Ui.OK : Ui.TEXT);
                 c.drawRect(at - Ui.dpf(1.5f), by - bh - Ui.dpf(2), at + Ui.dpf(1.5f), by + Ui.dpf(2), p);
             }
+        }
+
+        // ---- Fitting the lines ----
+
+        private java.util.List<String> rows;
+        private float rowsRoom, rowsScale = 1f;
+        private int rowsBudget;
+
+        /** One line broken into rows at spaces (anywhere when it has none: Chinese, one very long word). */
+        private void wrap(String line, float room, java.util.List<String> out) {
+            String rest = line.trim();
+            while (!rest.isEmpty()) {
+                if (text.measureText(rest) <= room) { out.add(rest); return; }
+                int n = Math.max(1, text.breakText(rest, true, room, null));
+                int cut = n < rest.length() && rest.charAt(n) == ' ' ? n : rest.lastIndexOf(' ', n - 1);
+                if (cut <= 0) cut = n;
+                out.add(rest.substring(0, cut).trim());
+                rest = rest.substring(cut).trim();
+            }
+        }
+
+        /**
+         * The rows to draw, within the budget, measured with the real letters so it holds in every language. First
+         * every line whole, wrapped. Over budget: the line taking the most rows steps down to its next shorter form
+         * (see shorter(); the last of them is usually "leave it out"), and again, until it fits. A plate without
+         * shorter forms that still overruns gets smaller letters, and only past that are its rows cut.
+         */
+        private java.util.List<String> fit(float room, int budget) {
+            int n = lines.length;
+            String[] use = lines.clone();
+            int[] at = new int[n];
+            java.util.ArrayList<String> out = new java.util.ArrayList<>();
+            int[] took = new int[n];
+            rowsScale = 1f;
+            for (int guard = 0; guard < 24; guard++) {
+                body(Ui.dpf(13) * rowsScale);
+                out.clear();
+                for (int i = 0; i < n; i++) {
+                    int before = out.size();
+                    if (use[i] != null && !use[i].isEmpty()) wrap(use[i], room, out);
+                    took[i] = out.size() - before;
+                }
+                if (out.size() <= budget) return out;
+                int pick = -1;
+                for (int i = 0; i < n; i++) {
+                    boolean more = shorter != null && i < shorter.length && shorter[i] != null && at[i] < shorter[i].length;
+                    if (more && (pick < 0 || took[i] >= took[pick])) pick = i;
+                }
+                if (pick >= 0) { use[pick] = shorter[pick][at[pick]++]; continue; }
+                if (rowsScale > 0.8f) { rowsScale -= 0.06f; continue; }
+                break;
+            }
+            // Past every other means: the rows that fit, the last one cut.
+            java.util.ArrayList<String> cut = new java.util.ArrayList<>(out.subList(0, Math.min(budget, out.size())));
+            if (out.size() > budget && !cut.isEmpty()) {
+                StringBuilder rest = new StringBuilder();
+                for (int i = budget - 1; i < out.size(); i++) rest.append(i == budget - 1 ? "" : " ").append(out.get(i));
+                cut.set(budget - 1, android.text.TextUtils.ellipsize(rest, text, room, android.text.TextUtils.TruncateAt.END).toString());
+            }
+            return cut;
         }
 
         private void drawBanner(Canvas c, float w, float h, float left, float pad) {
@@ -540,11 +638,22 @@ final class SettingsHub {
 
         // Drivers are the first thing a player with a broken picture needs: one wide plate above the rest.
         int more = fitting(a);
-        Card driver = new Card(a, DRIVERS, "", true)
+        final Card driver = new Card(a, DRIVERS, "", true)
                 .lines(T.t("In use: ") + Drivers.name(a, Drivers.effective(a)), T.t("Your chip: ") + chip(a))
                 .cta(more > 0 ? more + " " + T.t("more for your chip") : T.t("Choose"));
         driver.setOnClickListener(v -> a.go(new DriverPage(a)));
+        // The update list recommends a driver for this chip and it is not on the device yet: the plate gets it in
+        // one press, and says whose it is (it is not ours). The page with every driver moves to a row underneath.
+        final Drivers.Offer get = Drivers.wanted(a);
+        if (get != null) {
+            driver.lines(T.t("Recommended for your chip, by {0}").replace("{0}", get.author), T.t("In use: ") + Drivers.name(a, Drivers.effective(a)))
+                    .cta(T.t("Get {0}").replace("{0}", get.name));
+            driver.setContentDescription(T.t("Get {0}").replace("{0}", get.name) + ", " + T.t("Recommended for your chip, by {0}").replace("{0}", get.author));
+            driver.setOnClickListener(v -> Screens.getDriver(a, get, pct -> { driver.cta(pct + "%"); driver.invalidate(); }, null));
+        }
         Kit.add(col, driver, -1, -2, 10);
+        if (get != null)
+            Kit.add(col, Kit.row(a.ui, null, T.t("All drivers"), T.t("Every driver for your chip, and this device's own"), null, v -> a.go(new DriverPage(a))), -1, -2, 7);
         if (first == null) first = driver;
         driver.sweep(120);
 
@@ -581,7 +690,7 @@ final class SettingsHub {
         name.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
         fix.addView(name);
         TextView what = Ui.text(a.ui, T.t("Broken picture, a game closing, slow play"), 13.5f, Ui.MUTED);
-        what.setSingleLine(true);
+        what.setMaxLines(2);   // a long translation takes a second line instead of being cut (Russian, 2026-12-24)
         what.setEllipsize(android.text.TextUtils.TruncateAt.END);
         fix.addView(what, new LinearLayout.LayoutParams(0, -2, 1));
         fix.addView(new Kit.Glyph(a.ui, Art.CHEVRON, Ui.MUTED), new LinearLayout.LayoutParams(Ui.dp(16), Ui.dp(16)));
@@ -656,6 +765,12 @@ final class SettingsHub {
                             new String[]{T.t("Fit"), T.t("Zoom"), T.t("Stretch")}, fat,
                             i -> { sp.edit().putString(Prefs.SCREEN_FIT, fits[i]).apply(); a.refresh(); }));
                     add(Kit.row(a.ui, null, T.t("Resolution"), T.t("Every game draws at its own 720p, as on the console"), T.t("Native"), null));
+                    // 40 and 60 fps are chosen on each game's own Details page now (owner, 2026-12-24: here it was "really
+                    // out of the way"). This row stays for whoever looks here first, and takes them there.
+                    final Games.Game frameGame = a.selected;
+                    if (frameGame != null && org.emergencenative.host.FrameRate.requested(frameGame.id, "40") == 40)
+                        add(Kit.row(a.ui, null, frameGame.title + " · " + T.t("Frame rate"), T.t("Chosen on each game's Details page, under Game settings"),
+                                FrameRates.chosen(a, frameGame.id) + " fps", v -> a.go(new Screens.GameOptions(a, frameGame))));
                     rare.add(Kit.toggle(a.ui, T.t("Gears of War 2: faster picture"), T.t("Draws at about 70% and scales up: smoother in the heaviest scenes, a softer picture. Used from the next start"), Prefs.GOW2_FAST, false, null));
                     rare.add(Kit.row(a.ui, null, T.t("Clear shader cache"), T.t("For every game: the next start of each prepares its shaders again"), null, v -> Screens.clearShadersDialog(a, null)));
                     break;
@@ -673,7 +788,14 @@ final class SettingsHub {
                     add(Kit.choice(a.ui, T.t("Effects"), T.t("Full: embers, dust and film grain. Simple: fewer of them. Still: no motion at all"),
                             new String[]{T.t("Full"), T.t("Simple"), T.t("Still")}, at, i -> {
                                 sp.edit().putBoolean(Prefs.SIMPLE_ART, i >= 1).putBoolean(Prefs.REDUCE_MOTION, i == 2).apply();
-                                Ui.init(a.ui); a.recreate();
+                                Ui.init(a.ui); MainActivity.reopen = LOOK; a.recreate();
+                            }));
+                    add(Kit.choice(a.ui, T.t("Interface size"), T.t("How large the launcher's cards, menus and words are. Auto fits tablets and large screens by itself"),
+                            new String[]{T.t("Auto"), "100%", "120%", "140%", "160%", "180%"}, Math.max(0, Math.min(5, sp.getInt(Prefs.INTERFACE_SIZE, 0))), i -> {
+                                if (i == sp.getInt(Prefs.INTERFACE_SIZE, 0)) return;
+                                sp.edit().putInt(Prefs.INTERFACE_SIZE, i).apply();
+                                MainActivity.reopen = LOOK;
+                                a.recreate();   // the size is set as the window is built
                             }));
                     add(Kit.row(a.ui, null, T.t("Animation"), T.t("How smoothly the menus move. Lower is easier on the battery"), Ui.fps + " fps", v -> Screens.rateDialog(a)));
                     toggle(T.t("Game artwork from IGDB"), T.t("One picture per game is downloaded once from IGDB.com and kept on this device. Off: the art from your own game files."),
@@ -685,6 +807,13 @@ final class SettingsHub {
                     break;
                 }
                 case PLAYING:
+                    if (org.emergencenative.host.TouchConfig.screen(a))
+                        add(Kit.row(a.ui, null, T.t("Touch controls"), T.t("Play with the screen: layout, opacity and sensitivity"), null, v -> TouchSettings.show(a)));
+                    // Bot teammates in Horde, per game, for the games whose library can do it (owner, 2026-12-23).
+                    if (a.selected != null && org.emergencenative.host.GameHostActivity.HORDE_BOTS.containsKey(a.selected.id))
+                        add(Kit.toggle(a.ui, a.selected.title + " \u00b7 " + T.t("Horde bot teammates"),
+                                T.t("Fills your Horde squad to five with the game's own bots, on your team. They fight, and the wave goes on while any of them lives. Used from the next start"),
+                                Prefs.HORDE_BOTS + a.selected.id, false, null));
                     add(Kit.choice(a.ui, T.t("Overlay side"), T.t("Where the in-game overlay swings in from"), new String[]{T.t("Left"), T.t("Right")},
                             sp.getBoolean(Prefs.OVERLAY_RIGHT, false) ? 1 : 0, i -> { sp.edit().putBoolean(Prefs.OVERLAY_RIGHT, i == 1).apply(); a.refresh(); }));
                     // Gyro aim: only where there is a gyroscope; off until the player turns it on.
@@ -702,13 +831,14 @@ final class SettingsHub {
                                     i -> { sp.edit().putString(Prefs.GYRO_SENS, sens[i]).remove(Prefs.GYRO_LEVEL).apply(); a.refresh(); }));
                         }
                     }
+                    rare.add(Kit.toggle(a.ui, T.t("Split-screen with a second controller"), T.t("Each controller is its own player. Off: every controller plays as player 1. Used from the next start"),
+                            Prefs.SPLIT_PADS, false, null));
                     if (second) {
                         add(Kit.choice(a.ui, T.t("Lower screen"), T.t("What the second screen does during a game"), new String[]{T.t("Dims"), T.t("Goes black")},
                                 sp.getBoolean(Prefs.LOWER_BLACK, false) ? 1 : 0, i -> { sp.edit().putBoolean(Prefs.LOWER_BLACK, i == 1).apply(); a.refresh(); }));
                         toggle(T.t("Always show session controls"), T.t("Keep Return, Controller and End session visible"), Prefs.LOWER_ALWAYS_CONTROLS, false, null);
                     }
-                    add(Kit.row(a.ui, null, T.t("Quick keys"), T.t("Hold Select in a game: right stick for brightness, bumpers for volume"), null,
-                            v -> Screens.info(a, T.t("Quick keys"), T.t("In a game, hold Select and push the right stick up or down for brightness, or press the right or left bumper for volume up or down. A short press of Select still goes to the game."))));
+                    add(Kit.row(a.ui, null, T.t("Quick keys"), QuickKeysPage.line(a), null, v -> a.go(new QuickKeysPage(a))));
                     rare.add(Kit.row(a.ui, null, T.t("Preview the in-game overlay"), T.t("Swings in over a game on the Home button or Back"), null, v -> Screens.previewOverlay(a, a.selected)));
                     rare.add(Kit.row(a.ui, null, T.t("Preview an achievement unlock"), T.t("The card and its sound, as they appear when you earn one"), null, v -> a.previewUnlock()));
                     rare.add(Kit.row(a.ui, null, T.t("Preview an install"), T.t("A pretend install. Nothing is read or copied"), null, v -> a.previewInstall(a.selected)));
@@ -789,11 +919,32 @@ final class SettingsHub {
         }
 
         private View offer(final Drivers.Offer f, boolean have) {
-            String sub = (f.author.isEmpty() ? "" : f.author + "  ·  ") + Math.max(1, Math.round(f.size / 1048576f)) + " MB" + (f.notes.isEmpty() ? "" : "  ·  " + f.notes);
+            return offer(f, have, (f.author.isEmpty() ? "" : f.author + "  ·  ") + Math.max(1, Math.round(f.size / 1048576f)) + " MB" + (f.notes.isEmpty() ? "" : "  ·  " + f.notes));
+        }
+
+        /**
+         * The driver the list recommends for this chip, or our own experimental build: its mark over its name, and
+         * under it who made it. For our build that line also names whose work it is built from.
+         */
+        private View marked(final Drivers.Offer f, boolean mine) {
+            String sub = Drivers.credit(f) + "  ·  " + (mine ? T.t("Downloaded") : Math.max(1, Math.round(f.size / 1048576f)) + " MB")
+                    + (f.ours || f.notes.isEmpty() ? "" : "  ·  " + f.notes);
+            LinearLayout row = mine ? Kit.row(a.ui, null, f.name + (f.version.isEmpty() ? "" : " " + f.version), sub,
+                    Drivers.CUSTOM.equals(Drivers.effective(a)) ? T.t("In use") : T.t("Use"), v -> choose(Drivers.CUSTOM)) : (LinearLayout) offer(f, false, sub);
+            if (f.recommended || f.experimental) {
+                TextView mark = f.recommended ? Kit.chip(a.ui, T.t("Recommended"), Ui.OK) : Kit.chip(a.ui, T.t("Experimental"), Ui.WARN);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                lp.bottomMargin = Ui.dp(5);
+                ((LinearLayout) row.getChildAt(0)).addView(mark, 0, lp);
+            }
+            return row;
+        }
+
+        private View offer(final Drivers.Offer f, boolean have, String sub) {
             final LinearLayout[] row = new LinearLayout[1];
             row[0] = Kit.row(a.ui, null, f.name + (f.version.isEmpty() ? "" : " " + f.version), sub, have ? T.t("In use") : T.t("Download"), v -> {
-                if (busy) return;
-                busy = true;
+                if (Screens.gettingDriver) return;
+                Screens.gettingDriver = true;
                 final TextView value = row[0].getChildAt(1) instanceof TextView ? (TextView) row[0].getChildAt(1) : null;
                 if (value != null) value.setText(T.t("Downloading"));
                 new Thread(() -> {
@@ -801,16 +952,14 @@ final class SettingsHub {
                         if (value != null && total > 0) value.setText(Math.min(99, done * 100 / total) + "%");
                     }));
                     a.runOnUiThread(() -> {
-                        busy = false;
+                        Screens.gettingDriver = false;
                         if (a.isFinishing()) return;
-                        android.widget.Toast.makeText(a, err == null ? T.t("Driver downloaded and chosen. It is used from the next game start.") : err, android.widget.Toast.LENGTH_LONG).show();
-                        a.refresh();
+                        Screens.driverGot(a, f, err);
                     });
                 }, "driver-download").start();
             });
             return row[0];
         }
-        private boolean busy;
 
         @Override View build() {
             ScrollView[] s = new ScrollView[1];
@@ -826,30 +975,46 @@ final class SettingsHub {
                 Kit.add(col, why, -1, -2, 12);
             }
             Kit.add(col, Ui.text(a.ui, T.t("Your chip: ") + chip(a) + ".  " + T.t("Used from the next game start. Picture broken, or a game closes? Try another."), 14, Ui.MUTED), -1, -2, hint != null ? 8 : 12);
-            View first = null;
+            View first = null, top = null;
+            final String have = Drivers.hasCustom(a) ? Drivers.customOffer(a) : "";
+            // First on the page: the driver the list recommends for this chip, then our own experimental build for it.
+            // The three standing choices follow, so this device's own stays one press away.
+            final Drivers.Offer pick = Drivers.recommendedOffer(a);
+            final java.util.List<Drivers.Offer> offers = Drivers.offers(a);
+            final java.util.HashSet<String> shown = new java.util.HashSet<>();
+            for (int pass = 0; pass < 2; pass++) for (Drivers.Offer f : offers) {
+                boolean picked = pick != null && f.id.equals(pick.id);
+                if (pass == 0 ? !picked : picked || !f.fits(a) || !(f.ours || f.experimental)) continue;
+                View o = marked(f, f.id.equals(have));
+                Kit.add(col, o, -1, -2, shown.isEmpty() ? 10 : 7);
+                shown.add(f.id);
+                if (f.id.equals(have) && Drivers.CUSTOM.equals(now)) top = o;
+            }
             View r = Kit.row(a.ui, null, T.t("Recommended"), T.t("Picks for this device: ") + Drivers.name(a, Drivers.recommended(a)), Drivers.AUTO.equals(now) ? inUse : null, v -> choose(Drivers.AUTO));
             Kit.add(col, r, -1, -2, 10);
             first = r;
-            r = Kit.row(a.ui, null, T.t("Emergence"), T.t("Ours. Tuned for these games; some fixes need it"), Drivers.EMERGENCE.equals(now) ? inUse : null, v -> choose(Drivers.EMERGENCE));
+            if (Drivers.nexusFits(a)) {
+            r = Kit.row(a.ui, null, "Nexus", T.t("by OxideShift  \u00b7  for Adreno 6xx and 7xx  \u00b7  tuned for these games; some fixes need it"), Drivers.EMERGENCE.equals(now) ? inUse : null, v -> choose(Drivers.EMERGENCE));
             Kit.add(col, r, -1, -2, 7);
             if (Drivers.EMERGENCE.equals(now)) first = r;
-            r = Kit.row(a.ui, null, T.t("This device's own"), T.t("The driver built into your device; best on Adreno 8xx"), Drivers.DEVICE.equals(now) ? inUse : null, v -> choose(Drivers.DEVICE));
+            }
+            // "Best on Adreno 8xx" is not said where the list recommends another driver for this chip.
+            r = Kit.row(a.ui, null, T.t("This device's own"), pick != null || !Drivers.nexusFits(a) ? T.t("The driver built into your device") : T.t("The driver built into your device; best on Adreno 8xx"), Drivers.DEVICE.equals(now) ? inUse : null, v -> choose(Drivers.DEVICE));
             Kit.add(col, r, -1, -2, 7);
             if (Drivers.DEVICE.equals(now)) first = r;
-            String have = Drivers.hasCustom(a) ? Drivers.customOffer(a) : "";
             if (Drivers.hasCustom(a) && have.isEmpty()) {
                 r = Kit.row(a.ui, null, Drivers.customName(a).isEmpty() ? T.t("Your driver") : Drivers.customName(a), T.t("The driver you added"), Drivers.CUSTOM.equals(now) ? inUse : null, v -> choose(Drivers.CUSTOM));
                 Kit.add(col, r, -1, -2, 7);
                 if (Drivers.CUSTOM.equals(now)) first = r;
             }
 
-            java.util.List<Drivers.Offer> offers = Drivers.offers(a);
             boolean headed = false;
             int others = 0;
             for (Drivers.Offer f : offers) {
+                if (shown.contains(f.id)) continue;
                 boolean fits = f.fits(a), mine = f.id.equals(have);
                 if (!fits && !mine) { others++; continue; }
-                if (!headed) { Kit.add(col, Ui.eyebrow(a.ui, T.t("Made for your chip"), Ui.ACCENT_TEXT), -2, -2, 18); headed = true; }
+                if (!headed) { Kit.add(col, Ui.eyebrow(a.ui, shown.isEmpty() ? T.t("Made for your chip") : T.t("Other drivers for your chip"), Ui.ACCENT_TEXT), -2, -2, 18); headed = true; }
                 View o = mine ? Kit.row(a.ui, null, f.name, T.t("Downloaded") + (f.author.isEmpty() ? "" : "  ·  " + f.author), Drivers.CUSTOM.equals(now) ? inUse : T.t("Use"), v -> choose(Drivers.CUSTOM)) : offer(f, false);
                 Kit.add(col, o, -1, -2, 7);
                 if (mine && Drivers.CUSTOM.equals(now)) first = o;
@@ -875,7 +1040,7 @@ final class SettingsHub {
                     }, "driver-add").start())), -1, -2, 16);
             if (Drivers.hasCustom(a))
                 Kit.add(col, Kit.row(a.ui, null, T.t("Remove the added driver"), T.t("Back to Recommended"), null, v -> { Drivers.removeCustom(a); a.refresh(); }), -1, -2, 7);
-            focus = first;
+            focus = top != null ? top : first;
             Ui.stagger(col, 30);
             return s[0];
         }

@@ -14,8 +14,9 @@ import android.widget.FrameLayout;
 
 /**
  * Volume and brightness from the controller while playing (owner, 2026-12-04): hold Select and push the right stick
- * up or down for the brightness, or press the right bumper (up) or left bumper (down) for the volume. A small bar shows the new level at
- * the top of the game for a moment, in the overlay's colours.
+ * up or down for the brightness, or press the right bumper (up) or left bumper (down) for the volume; or the player's
+ * own buttons (QuickBinds, QuickChord). A small bar shows the new level at the top of the game for a moment, in the
+ * overlay's colours.
  *
  * Volume is the media stream (the game's sound), in the system's own steps. Brightness is the system's, in steps of
  * a tenth, and needs the "Modify system settings" access the overlay's brightness slider asks for; without it the

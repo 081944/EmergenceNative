@@ -61,6 +61,8 @@ final class SessionReports {
     // EN hitch draws <frame> ms: sampled S of D draws, estimated ms: setup x, prim x, ...   (follows its HITCH line)
     private static final Pattern HITCH_DRAWS = Pattern.compile("^EN hitch draws (\\d+) ms: sampled (\\d+) of (\\d+) draws(?:, estimated ms: (.*))?$");
     private static final Pattern STAGE = Pattern.compile("([a-z]+) ([\\d.]+)");
+    /** The rate this session really ran at. The engine says so at the start when it is not 30 (SDK 0210). */
+    private static final Pattern CAP = Pattern.compile("^EN frame cap: (\\d+) fps");
     private static final Pattern MISS = Pattern.compile("pixel_shader_not_found \\(vs=([0-9A-F]{16}), ps=([0-9A-F]{16}), topo=(\\d+)");
     private static final Pattern MAP = Pattern.compile("(?:CookedXenon|Maps)[\\\\/]([A-Za-z0-9_]{1,48})\\.(?:xxx|map)", Pattern.CASE_INSENSITIVE);
     private static final Pattern PLACE = Pattern.compile("^[A-Za-z0-9 ()._+-]{0,64}$");   // what the inbox takes
@@ -95,6 +97,12 @@ final class SessionReports {
         return null;
     }
 
+    private static String dayUtc(long ms) {
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+        f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return f.format(new java.util.Date(ms));
+    }
+
     /** Summarises every finished log not yet done, for every game, and trims old logs. Runs off the main thread. */
     static void scan(Context c, SharedPreferences store, boolean send, String running) {
         File base = Games.base(c);
@@ -102,11 +110,16 @@ final class SessionReports {
         for (Games.Game g : Games.ALL) {
             File logs = new File(new File(base, g.id), "logs");
             File[] all = logs.listFiles((d, n) -> n.startsWith(g.id + "_") && n.endsWith(".log"));
-            if (all == null || all.length == 0) continue;
+            if (all == null || all.length == 0) {
+                // No log yet: say so, or the game's first session here would later be taken for an old one and never
+                // be reported (-2: none so far, everything that follows counts; -1: never looked).
+                if (store.getInt("sessionDone." + g.id, -1) == -1) store.edit().putInt("sessionDone." + g.id, -2).apply();
+                continue;
+            }
             Arrays.sort(all, (a, b) -> Integer.compare(number(a, g.id), number(b, g.id)));
             int done = store.getInt("sessionDone." + g.id, -1);
             int newest = number(all[all.length - 1], g.id);
-            if (done < 0) {   // first look on this install: past logs are not reported, only what follows
+            if (done == -1) {   // first look on this install: past logs are not reported, only what follows
                 store.edit().putInt("sessionDone." + g.id, g.id.equals(running) ? newest - 1 : newest).apply();
                 done = newest;
             }
@@ -202,9 +215,10 @@ final class SessionReports {
     /** The summary of one session log, or null when the session was too short to say anything (under a minute). */
     static JSONObject summarise(Context c, String game, File log) throws IOException, JSONException {
         List<Minute> minutes = new ArrayList<>();
-        long first = -1, last = -1;
+        long first = -1, last = -1, awayMs = 0;   // awayMs: suspended (shade, Home, sleep), not play
         int startupMs = -1, deviceLost = 0, hitches = 0, cinematicSwitches = 0, suspends = 0;
         int outW = 0, outH = 0, scaleX = 0, scaleY = 0;
+        int frameRate = 30;   // from the log, never the setting: that may have changed since this session was played
         java.util.TreeMap<String, Number> lastParts = null;   // the last slow frame's parts, for the draw stages that follow it
         String place = "";
         long suspendedSince = -1;   // time of a suspend not yet followed by "Presentation resumed"
@@ -226,6 +240,7 @@ final class SessionReports {
                 String msg = m.group(9);
                 Matcher x;
                 if ((x = MAP.matcher(msg)).find() && !msg.contains("failed")) place = x.group(1);
+                if ((x = CAP.matcher(msg)).find()) { int fps = Integer.parseInt(x.group(1)); if (fps == 40 || fps == 60) frameRate = fps; }
                 if ((x = HITCH.matcher(msg)).matches()) {
                     int ms = Integer.parseInt(x.group(1));
                     hitches++;
@@ -361,6 +376,7 @@ final class SessionReports {
                 } else if (msg.contains("Presentation resumed")) {
                     if (suspendedSince >= 0) {
                         suspendedIn.suspendedMs += (int) Math.min(t - suspendedSince, 10_000_000L);
+                        awayMs += t - suspendedSince;
                         suspendedSince = -1;
                     }
                 } else if (msg.contains("Graphics device lost") || msg.contains("VK_ERROR_DEVICE_LOST")) {
@@ -372,6 +388,17 @@ final class SessionReports {
             }
         }
         if (first < 0 || last - first < 60000) return null;
+        // The player's choices for this game, read once (see the rows below). Each is guarded: a report must never
+        // fail over a setting it could not read.
+        boolean botsOn = false, touchOn = false;
+        int dlcCount = 0;
+        try {
+            botsOn = org.emergencenative.host.GameHostActivity.HORDE_BOTS.containsKey(game)
+                    && Prefs.get(c).getBoolean(Prefs.HORDE_BOTS + game, false);
+            touchOn = org.emergencenative.host.TouchConfig.load(c).available(c);
+            Games.Game g = Games.byId(game);
+            if (g != null && game.equals(g.id)) dlcCount = Addons.installedCount(c, g);
+        } catch (RuntimeException ignored) { }
         JSONArray rows = new JSONArray();
         for (Minute mm : minutes) {
             JSONObject r = new JSONObject().put("slow", mm.hitches).put("very_slow", mm.over100);
@@ -395,6 +422,14 @@ final class SessionReports {
             if (mm.gpuMsN > 0) r.put("gpu_ms", Math.round(mm.gpuMsSum / mm.gpuMsN * 10) / 10.0).put("gpu_p95_ms", Math.round(mm.gpuP95 * 10) / 10.0);
             if (mm.drawUsN > 0) r.put("draw_us", Math.round(mm.drawUsSum / mm.drawUsN * 10) / 10.0);
             for (java.util.Map.Entry<String, Number> e : mm.device.entrySet()) r.put(e.getKey(), e.getValue());
+            // How the game was being played (owner, 2026-12-23: reports should say whether Horde bots were on and
+            // tell of the added maps): the player's choices for this game as small numbers beside each minute, since
+            // the inbox takes any short-named number there and a fixed list of facts for the session itself. The map
+            // is the minute's "place" already, a DLC map's among them; "dlc" is how many add-ons are installed.
+            if (botsOn) r.put("bots", 1);
+            if (frameRate != 30) r.put("fps_cap", frameRate);
+            if (touchOn) r.put("touch", 1);
+            if (dlcCount > 0) r.put("dlc", dlcCount);
             // Where the minute's slow frames spent their time, largest first, as far as the inbox's 48 facts a minute allow.
             List<java.util.Map.Entry<String, Integer>> sums = new ArrayList<>(mm.partMs.entrySet());
             sums.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
@@ -416,11 +451,20 @@ final class SessionReports {
         File args = new File(new File(Games.base(c), game), "en_args.txt");
         JSONObject session = new JSONObject()
                 .put("minutes_played", (int) ((last - first) / 60000))
+                // Awake play: the clock time less the time away. A suspend that never resumed ends the count there
+                // (the device slept, or the game was closed from the shade).
+                .put("minutes_active", (int) (Math.max(0, last - first - awayMs - (suspendedSince >= 0 ? last - suspendedSince : 0)) / 60000))
+                // The UTC day the session began, from the log file's own time (the lines carry the device's local
+                // time): a summary waits for the next launcher start, which may be days later.
+                .put("day_utc", dayUtc(log.lastModified() - Math.max(0, last - first)))
                 .put("startup_ms", startupMs).put("slow_frames", hitches).put("device_lost", deviceLost)
                 .put("set", Packs.installed(c, "game", game)).put("runtime", Packs.installed(c, "runtime", "rexglue"))
                 // The driver rides in this text so the inbox (which takes a fixed set of facts) needs no change.
-                .put("graphics", Prefs.get(c).getString(Prefs.GRAPHICS, "auto") + " driver " + Drivers.sign(c))
-                .put("test_options", args.isFile() && args.length() > 0)
+                // A custom driver is named too (the name its zip gave it): on chips our own driver does not cover, which one a
+                // player used is the only way to tell their sessions apart.
+                .put("graphics", Prefs.get(c).getString(Prefs.GRAPHICS, "auto") + " driver " + Drivers.sign(c) + customDriver(c))
+                // en_args.used: the host's marker for an options file it read once and removed ("--en.once=1").
+                .put("test_options", (args.isFile() && args.length() > 0) || new File(args.getParentFile(), "en_args.used").isFile())
                 .put("soc", Reports.sayable(dev.soc)).put("gpu", Reports.sayable(dev.gpu))
                 .put("ram_mib", (int) (mem.totalMem >> 20)).put("android", android.os.Build.VERSION.SDK_INT);
         session.put("cinematic_switches", cinematicSwitches).put("suspends", suspends);
@@ -432,6 +476,14 @@ final class SessionReports {
                 .put("game", game).put("session", session).put("minutes", rows).put("worst", worstRows)
                 .put("missing", absent).put("shaders", new JSONObject().put("pipelines", "").put("pipeline_count", 0)
                         .put("shader_hashes", new JSONArray()));
+    }
+
+    /** " (name)" for a custom driver that is not ours, in the plain signs the inbox takes; "" otherwise. */
+    private static String customDriver(Context c) {
+        if (!Drivers.CUSTOM.equals(Drivers.sign(c))) return "";
+        String n = Drivers.customName(c).replaceAll("[^A-Za-z0-9 ._+-]", "").trim();
+        if (n.length() > 48) n = n.substring(0, 48);
+        return n.isEmpty() ? "" : " (" + n + ")";
     }
 
     private static long time(Matcher m) {

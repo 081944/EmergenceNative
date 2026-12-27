@@ -21,11 +21,13 @@ shapes of the FightNight3OGX inbox, with a "game" column added, so the same tool
   GET /v1/devices   /v1/digest   /v1/import-digest   /v1/crashes   /v2/imports
   GET /v1/player-reports            the last 90 days, newest first, without the log files
   GET /v1/player-reports?id=UUID    one report in full, files included (base64 of gzip)
-  GET /v1/health    public, no body
+  GET /v1/stats     players and play time: now, the last 24 h / 7 / 30 days, all time, and one row per day
+GET /v1/health    public, no body
 
 No address is logged or stored. Run:  inbox.py serve | digest | snapshot   [--database FILE] [--port N]
 """
 import argparse
+import calendar
 import hmac
 import json
 import os
@@ -55,6 +57,12 @@ CHECKIN_KEEP_DAYS = 180
 NOW_SECONDS = 12 * 60          # apps check in every 5 minutes from 2026-12-04; older builds every 10, so this
                                # stays at 12 minutes until those are gone (then 7 * 60)
 MAX_DEVICES = 200000
+# Day-by-day history (added 2026-12-26). A day is a UTC day. Which installs were seen on a day is kept only as
+# long as it takes to count them once; the counts themselves hold no ids and are kept for good.
+DAY_IDS_KEEP_DAYS = 3
+SAMPLE_SECONDS = 300           # how often the number playing at once is noted, at the earliest
+SAMPLE_GAP_MAX = 900           # a longer silence than this counts as nobody playing
+HOURS_KEEP_DAYS = 9            # the hour-by-hour record: a week and a little
 MAX_REPORTS = 50000
 # Setup failure codes the app may send. Readers label them by position: -101 is the first.
 SETUP_REASONS = {-101: "game app missing", -102: "no game files chosen", -103: "wrong title update",
@@ -167,7 +175,7 @@ def validate_setup(r):
 SESSION_KEEP_DAYS = 180
 MAX_SESSIONS = 200000
 SHADER_KEY = re.compile(r"[0-9A-F]{16}:[0-9A-F]{16}:[0-9]{1,2}")
-SESSION_FACTS = {"minutes_played", "startup_ms", "slow_frames", "device_lost", "set", "runtime", "graphics",
+SESSION_FACTS = {"minutes_played", "minutes_active", "day_utc", "startup_ms", "slow_frames", "device_lost", "set", "runtime", "graphics",
                  "test_options", "soc", "gpu", "ram_mib", "android", "cinematic_switches", "suspends",
                  "output_w", "output_h", "scale_x", "scale_y"}   # the last four since launcher 0.6.3
 HASH = re.compile(r"[0-9A-F]{16}")
@@ -329,6 +337,10 @@ def accept_session(path, r, now=None):
             raise OverflowError("inbox full")
         db.execute("INSERT INTO sessions (id, received, version, game, body) VALUES (?,?,?,?,?)",
                    (r["id"], now, r["version"], r["game"], json.dumps(r, sort_keys=True)))
+        minutes, day = _minutes(r), _played_day(r, now)
+        for game in ("", r["game"]):
+            _bump(db, day, game, "sessions")
+            _bump(db, day, game, "minutes", minutes)
 
 
 def session_rows(path, game=None, days=14):
@@ -367,6 +379,141 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS player_reports (
         id TEXT PRIMARY KEY, received INTEGER NOT NULL, version TEXT, game TEXT, kind TEXT, crash_id TEXT, body TEXT NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS player_reports_received ON player_reports(received)")
+    # One row per day and game ('' = all games together): counts only.
+    db.execute("""CREATE TABLE IF NOT EXISTS days (
+        day TEXT NOT NULL, game TEXT NOT NULL, opened INTEGER NOT NULL DEFAULT 0, played INTEGER NOT NULL DEFAULT 0,
+        new INTEGER NOT NULL DEFAULT 0, peak_playing INTEGER NOT NULL DEFAULT 0, peak_hour INTEGER,
+        playing_seconds INTEGER NOT NULL DEFAULT 0, minutes REAL NOT NULL DEFAULT 0, sessions INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, game)) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS day_ids (
+        day TEXT NOT NULL, game TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
+        PRIMARY KEY (day, game, kind, id)) WITHOUT ROWID""")
+    db.execute("CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID")
+    # Play time from check-ins (seconds between an install's playing check-ins) and sessions begun, per day; and the
+    # same with the readings of who is playing, per hour.
+    for column in ("seconds", "starts"):
+        if column not in [c[1] for c in db.execute("PRAGMA table_info(days)")]:
+            db.execute(f"ALTER TABLE days ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+    db.execute("""CREATE TABLE IF NOT EXISTS hours (
+        hour TEXT NOT NULL, game TEXT NOT NULL, playing_max INTEGER NOT NULL DEFAULT 0,
+        playing_seconds INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, starts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, game)) WITHOUT ROWID""")
+    if not db.execute("SELECT 1 FROM meta WHERE name='minutes_since'").fetchone():
+        db.execute("INSERT INTO meta (name, value) VALUES ('minutes_since', ?)", (str(int(time.time())),))
+    if not db.execute("SELECT 1 FROM meta WHERE name='history_since'").fetchone():
+        # First start with history: play time and new installs can be rebuilt from what is still kept (sessions and
+        # installs, 180 days); who opened or played on which past day cannot, so those counts begin today.
+        for received, game, body in db.execute("SELECT received, game, body FROM sessions").fetchall():
+            try:
+                minutes = _minutes(json.loads(body))
+            except ValueError:
+                minutes = 0.0
+            for g in ("", game):
+                _bump(db, _day(received), g, "sessions")
+                _bump(db, _day(received), g, "minutes", minutes)
+        for (first_seen,) in db.execute("SELECT first_seen FROM devices").fetchall():
+            _bump(db, _day(first_seen), "", "new")
+        db.execute("INSERT INTO meta (name, value) VALUES ('history_since', ?)", (_day(int(time.time())),))
+
+
+def _day(seconds):
+    return time.strftime("%Y-%m-%d", time.gmtime(seconds))
+
+
+def _played_day(r, now):
+    """The UTC day a summary's play belongs to: the day the app says the session began (day_utc), when that is a
+    real date at most 30 days back and not ahead; otherwise the day the summary arrived."""
+    day = (r.get("session") or {}).get("day_utc")
+    try:
+        if type(day) is str and len(day) == 10 and time.strftime("%Y-%m-%d", time.strptime(day, "%Y-%m-%d")) == day \
+                and _day(now - 30 * 86400) <= day <= _day(now):
+            return day
+    except ValueError:
+        pass
+    return _day(now)
+
+
+def _minutes(r):
+    """Minutes of play in a session summary. minutes_played is the clock time from the game's first log line to its
+    last, so a device that slept with the game open adds hours: the time away is taken off (each minute row says how
+    long a suspend that began in it lasted). The rows describe the first four hours only, so a longer session that had
+    suspends counts as four hours less its time away. A launcher that sends minutes_active has done this sum itself.
+    Anything that is not a sane number counts as none."""
+    s = r.get("session") or {}
+    m = s.get("minutes_active")
+    if type(m) not in (int, float):
+        m = s.get("minutes_played")
+        if type(m) not in (int, float):
+            return 0.0
+        if m > 240 and s.get("suspends"):
+            m = 240
+        m -= sum(row["suspended_ms"] for row in r.get("minutes") or []
+                 if isinstance(row, dict) and type(row.get("suspended_ms")) is int) / 60000
+    return float(min(max(m, 0), 24 * 60))
+
+
+def _hour(seconds):
+    return time.strftime("%Y-%m-%dT%H", time.gmtime(seconds))
+
+
+def _play(db, start, end, game):
+    """Books the seconds from start to end as play, to the hours and days they fall in (a stretch across midnight
+    is split), for the game and for all games together."""
+    while start < end:
+        stop = min(end, (start // 3600 + 1) * 3600)
+        for g in ("", game):
+            _bump(db, _day(start), g, "seconds", stop - start)
+            db.execute("INSERT INTO hours (hour, game) VALUES (?,?) ON CONFLICT(hour, game) DO NOTHING", (_hour(start), g))
+            db.execute("UPDATE hours SET seconds=seconds+? WHERE hour=? AND game=?", (stop - start, _hour(start), g))
+        start = stop
+
+
+def _bump(db, day, game, column, amount=1):
+    assert column in ("opened", "played", "new", "minutes", "sessions", "seconds", "starts")
+    db.execute("INSERT INTO days (day, game) VALUES (?,?) ON CONFLICT(day, game) DO NOTHING", (day, game))
+    db.execute(f"UPDATE days SET {column}={column}+? WHERE day=? AND game=?", (amount, day, game))
+
+
+def _first(db, day, game, kind, install):
+    """True the first time this install is seen doing this (o = opened the app, p = had a game running) on this day."""
+    return db.execute("INSERT INTO day_ids (day, game, kind, id) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+                      (day, game, kind, install)).rowcount == 1
+
+
+def _sample(db, now):
+    """Notes how many installs are playing at this moment, overall and per game: the day's peak with its hour, and
+    the player-seconds that give the day's average. Runs inside a check-in, at most every SAMPLE_SECONDS."""
+    last = db.execute("SELECT value FROM meta WHERE name='sampled'").fetchone()
+    last = int(last[0]) if last else 0
+    if now - last < SAMPLE_SECONDS:
+        return
+    db.execute("INSERT INTO meta (name, value) VALUES ('sampled', ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (str(now),))
+    span = min(now - last, SAMPLE_GAP_MAX) if last else SAMPLE_SECONDS
+    playing = dict(db.execute("SELECT playing_game, count(*) FROM devices WHERE last_playing>=? AND playing_game IS NOT NULL "
+                              "GROUP BY playing_game", (now - NOW_SECONDS,)).fetchall())
+    playing[""] = sum(playing.values())
+    day, hour = _day(now), time.gmtime(now).tm_hour
+    for game in ("",) + GAMES:
+        n = playing.get(game, 0)
+        db.execute("INSERT INTO days (day, game) VALUES (?,?) ON CONFLICT(day, game) DO NOTHING", (day, game))
+        db.execute("""UPDATE days SET playing_seconds=playing_seconds+?, peak_hour=CASE WHEN ?>peak_playing THEN ? ELSE peak_hour END,
+                      peak_playing=max(peak_playing, ?) WHERE day=? AND game=?""", (n * span, n, hour, n, day, game))
+        db.execute("INSERT INTO hours (hour, game) VALUES (?,?) ON CONFLICT(hour, game) DO NOTHING", (_hour(now), game))
+        db.execute("UPDATE hours SET playing_seconds=playing_seconds+?, playing_max=max(playing_max, ?) WHERE hour=? AND game=?",
+                   (n * span, n, _hour(now), game))
+    db.execute("DELETE FROM hours WHERE hour < ?", (_hour(now - HOURS_KEEP_DAYS * 86400),))
+
+
+def tick(path, every=60):
+    """The service's own clock for the readings, so the peak and the average do not depend on a check-in arriving."""
+    while True:
+        time.sleep(every)
+        try:
+            with closing(sqlite3.connect(path, timeout=3)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                _sample(db, int(time.time()))
+        except sqlite3.Error:
+            pass
 
 
 def checkin(path, r, now=None):
@@ -379,7 +526,7 @@ def checkin(path, r, now=None):
     with closing(sqlite3.connect(path, timeout=3)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("DELETE FROM devices WHERE last_seen < ?", (now - CHECKIN_KEEP_DAYS * 86400,))
-        known = db.execute("SELECT 1 FROM devices WHERE id=?", (r["id"],)).fetchone()
+        known = db.execute("SELECT last_playing, playing_game FROM devices WHERE id=?", (r["id"],)).fetchone()
         if not known and db.execute("SELECT COUNT(*) FROM devices").fetchone()[0] >= MAX_DEVICES:
             raise OverflowError("device table full")
         db.execute("""INSERT INTO devices (id,first_seen,last_seen,last_playing,playing_game,version,version_code,
@@ -391,6 +538,28 @@ def checkin(path, r, now=None):
               android=:android, device=:device, displays=:displays, games=:games,
               language=coalesce(:language,language), soc=coalesce(:soc,soc), gpu=coalesce(:gpu,gpu),
               maker=coalesce(:maker,maker), model=coalesce(:model,model)""", row)
+        day = _day(now)
+        db.execute("DELETE FROM day_ids WHERE day < ?", (_day(now - DAY_IDS_KEEP_DAYS * 86400),))
+        if not known:
+            _bump(db, day, "", "new")
+        if _first(db, day, "", "o", r["id"]):
+            _bump(db, day, "", "opened")
+        if r["playing"]:
+            for game in ("", r["game"]):
+                if _first(db, day, game, "p", r["id"]):
+                    _bump(db, day, game, "played")
+            # Play time: the stretch since this install's previous playing check-in, when that was recent enough to be
+            # the same sitting. There are extra check-ins (soon after a game starts, when the app comes to the front),
+            # so a flat amount per check-in would count too much. A longer silence, or another game, begins a session.
+            before = known[0] if known else None
+            if before is not None and 0 <= now - before <= NOW_SECONDS and known[1] == r["game"]:
+                _play(db, before, now, r["game"])
+            else:
+                for game in ("", r["game"]):
+                    _bump(db, day, game, "starts")
+                    db.execute("INSERT INTO hours (hour, game) VALUES (?,?) ON CONFLICT(hour, game) DO NOTHING", (_hour(now), game))
+                    db.execute("UPDATE hours SET starts=starts+1 WHERE hour=? AND game=?", (_hour(now), game))
+        _sample(db, now)
 
 
 def accept(path, r, setup=False, now=None):
@@ -470,6 +639,114 @@ def device_rows(path, now=None):
         return rows
 
 
+def stats_rows(path, now=None, days=400):
+    """Players and play time. "Unique" is distinct anonymous installs. Days are UTC days, newest first.
+    opened = had the app open; played = had a game running. Per-day opened, played, peak and average exist from
+    history_since on (null before it); minutes, sessions and new installs go back as far as the inbox's own records."""
+    now = int(time.time()) if now is None else now
+    w = dict(d30=now - 30 * 86400, d7=now - 7 * 86400, d1=now - 86400, now=now - NOW_SECONDS)
+    today = _day(now)
+
+    def playtime(rows):
+        minutes, sessions = sum(r["minutes"] for r in rows), sum(r["sessions"] for r in rows)
+        return dict(hours=round(minutes / 60, 1), sessions=sessions, avg_session_minutes=round(minutes / sessions, 1) if sessions else None)
+
+    with _read(path) as db:
+        since = db.execute("SELECT value FROM meta WHERE name='history_since'").fetchone()
+        since = since[0] if since else today
+        every = [dict(r) for r in db.execute("SELECT * FROM days ORDER BY day DESC, game")]
+        people = """count(*) AS installs, coalesce(sum(last_seen>=:d1),0) AS opened_24h, coalesce(sum(last_seen>=:d7),0) AS opened_7d,
+            coalesce(sum(last_seen>=:d30),0) AS opened_30d, coalesce(sum(last_seen>=:now),0) AS open_now"""
+        played = """coalesce(sum(last_playing>=:d1),0) AS played_24h, coalesce(sum(last_playing>=:d7),0) AS played_7d,
+            coalesce(sum(last_playing>=:d30),0) AS played_30d, coalesce(sum(last_playing>=:now),0) AS playing_now"""
+        overall = dict(db.execute(f"SELECT {people}, {played} FROM devices", w).fetchone())
+        per_game = {}
+        for g in GAMES:   # by the game an install played last, as in /v1/devices
+            per_game[g] = dict(db.execute(f"SELECT {played} FROM devices WHERE playing_game=:g", dict(w, g=g)).fetchone())
+        hourly = [dict(r) for r in db.execute("SELECT * FROM hours WHERE hour>=? ORDER BY hour DESC, game", (_hour(now - 167 * 3600),))]
+        minutes_since = db.execute("SELECT value FROM meta WHERE name='minutes_since'").fetchone()
+        minutes_since = int(minutes_since[0]) if minutes_since else now
+
+    def window(game, first_day=None):
+        return [r for r in every if r["game"] == game and (first_day is None or r["day"] >= first_day)]
+
+    def time_block(game):
+        return dict(all_time=playtime(window(game)), last_30d=playtime(window(game, _day(now - 29 * 86400))),
+                    last_7d=playtime(window(game, _day(now - 6 * 86400))))
+
+    def day_row(r):
+        counted = r["day"] >= since
+        seconds = (now - calendar.timegm(time.strptime(today, "%Y-%m-%d"))) if r["day"] == today else 86400
+        out = dict(played=r["played"] if counted else None, peak_playing=r["peak_playing"] if counted else None,
+                   peak_hour=r["peak_hour"] if counted else None,
+                   avg_playing=round(r["playing_seconds"] / max(seconds, 1), 2) if counted else None,
+                   minutes=round(r["minutes"], 1), sessions=r["sessions"])
+        if r["game"] == "":
+            out.update(opened=r["opened"] if counted else None, new=r["new"])
+        # The common shape (2026-12-26): "minutes" and "sessions" are from check-ins and cover every counted player;
+        # what the session summaries of sharing players add up to moves to minutes_reported / sessions_reported.
+        out.update(minutes_reported=out["minutes"], sessions_reported=out["sessions"],
+                   minutes=round(r["seconds"] / 60, 1) if counted else None, sessions=r["starts"] if counted else None)
+        return out
+
+    by_day = {}
+    for r in every:
+        by_day.setdefault(r["day"], {})[r["game"]] = day_row(r)
+    listed = []
+    for day in sorted(by_day, reverse=True)[:days]:
+        row = dict(day=day, partial=day == today or day == since, **by_day[day].get("", day_row(dict(
+            day=day, game="", opened=0, played=0, new=0, peak_playing=0, peak_hour=None, playing_seconds=0, minutes=0.0, sessions=0,
+            seconds=0, starts=0))))
+        row["games"] = {g: by_day[day][g] for g in GAMES if g in by_day[day]}
+        listed.append(row)
+    overall["installs_all_time"] = sum(r["new"] for r in window(""))
+
+    # ── The common shape, beside the first one: counts only ──
+    def spans(game, column, scale=1):
+        """d1 and d7 are rolling (from the hours), d30 and all are whole UTC days including today."""
+        hrs = [h for h in hourly if h["game"] == game]
+        d1 = sum(h[column] for h in hrs if h["hour"] >= _hour(now - 23 * 3600))
+        d7 = sum(h[column] for h in hrs)
+        day_column = {"seconds": "seconds", "starts": "starts"}[column]
+        d30 = sum(r[day_column] for r in window(game, _day(now - 29 * 86400)))
+        total = sum(r[day_column] for r in window(game))
+        return {k: round(v / scale, 1) if scale != 1 else v for k, v in (("d1", d1), ("d7", d7), ("d30", d30), ("all", total))}
+
+    def reported(game, column):
+        out = {"d7": sum(r[column] for r in window(game, _day(now - 6 * 86400))),
+               "d30": sum(r[column] for r in window(game, _day(now - 29 * 86400))), "all": sum(r[column] for r in window(game))}
+        return {k: round(v, 1) for k, v in out.items()}
+
+    def common_time(game):
+        return dict(minutes=spans(game, "seconds", 60), sessions=spans(game, "starts"),
+                    minutes_reported=reported(game, "minutes"), sessions_reported=reported(game, "sessions"))
+
+    def hour_rows(game):
+        this = _hour(now)
+        return [dict(hour=h["hour"] + ":00Z", playing_max=h["playing_max"],
+                     playing_avg=round(h["playing_seconds"] / (max(now % 3600, 1) if h["hour"] == this else 3600), 2),
+                     minutes=round(h["seconds"] / 60, 1), sessions=h["starts"]) for h in hourly if h["game"] == game]
+
+    def best(game):
+        rows = [r for r in window(game) if r["peak_playing"] > 0]
+        top = max(rows, key=lambda r: (r["peak_playing"], r["day"]), default=None)
+        return dict(playing=top["peak_playing"], at="%sT%02d:00Z" % (top["day"], top["peak_hour"] or 0)) if top else dict(playing=0, at=None)
+
+    overall.update(installs_ever=overall["installs"],
+                   opened=dict(d1=overall["opened_24h"], d7=overall["opened_7d"], d30=overall["opened_30d"]),
+                   played=dict(d1=overall["played_24h"], d7=overall["played_7d"], d30=overall["played_30d"]), peak=best(""))
+    block = time_block("")
+    block.update(common_time(""))
+    games = {}
+    for g in GAMES:
+        p = per_game[g]
+        games[g] = dict(players=p, played=dict(d1=p["played_24h"], d7=p["played_7d"], d30=p["played_30d"]),
+                        playing_now=p["playing_now"], peak=best(g), playtime=dict(time_block(g), **common_time(g)), hours=hour_rows(g))
+    return dict(made=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), sample_minutes=SAMPLE_SECONDS // 60, history_since=since,
+                minutes_since=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(minutes_since)), players=overall,
+                playtime=block, games=games, days=listed, hours=hour_rows(""))
+
+
 def crash_rows(path, version=None, code=None, days=14):
     with _read(path) as db:
         rows = [dict(r) for r in db.execute("""
@@ -535,7 +812,7 @@ class Inbox(BaseHTTPRequestHandler):
             return self.respond(200)
         route = urlsplit(self.path)
         if route.path not in ("/v1/devices", "/v1/digest", "/v1/import-digest", "/v1/crashes", "/v2/imports", "/v1/sessions",
-                              "/v1/player-reports"):
+                              "/v1/player-reports", "/v1/stats"):
             return self.respond(404)
         expected = "Bearer " + self.server.reader
         if not hmac.compare_digest(self.headers.get("Authorization", "").encode("utf8"), expected.encode("ascii")):
@@ -544,6 +821,8 @@ class Inbox(BaseHTTPRequestHandler):
         try:
             if route.path == "/v1/devices":
                 return self.respond(200, device_rows(path))
+            if route.path == "/v1/stats":
+                return self.respond(200, stats_rows(path))
             if route.path == "/v1/player-reports":
                 f = parse_qs(route.query, strict_parsing=True, max_num_fields=2) if route.query else {}
                 if set(f) - {"id", "game"} or any(len(v) != 1 for v in f.values()):
@@ -650,6 +929,22 @@ class SecureInbox(ThreadingMixIn, HTTPServer):
             return count <= limit
 
 
+def by_name(tls, folder):
+    """Clients that ask for this server by name get domain.pem/domain.key from the folder, when both are there.
+    A client that uses the bare address sends no name and keeps getting the certificate it has pinned."""
+    cert, key = os.path.join(folder, "domain.pem"), os.path.join(folder, "domain.key")
+    if not (os.path.isfile(cert) and os.path.isfile(key)):
+        return
+    named = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    named.minimum_version = ssl.TLSVersion.TLSv1_2
+    named.load_cert_chain(cert, key)
+
+    def pick(sock, name, _):
+        if name:
+            sock.context = named
+    tls.sni_callback = pick
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["serve", "digest", "snapshot"])
@@ -674,11 +969,13 @@ def main():
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(args.database.parent / "server.pem", args.database.parent / "server.key")
+    by_name(tls, args.database.parent)
     with SecureInbox(("0.0.0.0", args.port), tls) as server:
         server.reader = key.read_text(encoding="ascii").strip()
         if len(server.reader) < 40:
             raise ValueError("Invalid private reader key")
         server.database = args.database
+        threading.Thread(target=tick, args=(args.database,), daemon=True).start()
         server.serve_forever()
 
 

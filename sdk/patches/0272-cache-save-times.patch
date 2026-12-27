@@ -1,0 +1,36 @@
+Subject: The driver cache's save line says how long it took
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239, 0270 and 0271)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: whether shaders built in play can be saved more often depends on the time a save takes with a full
+ cache, and the log had only its size. Two times, one to fetch the data from the driver and one to write
+ the file. No change in behaviour.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 6c57dff..fa0b3a2 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1097,8 +1097,10 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+     return;  // nothing new since the file was read or written
+   }
+   std::vector<char> data(size);
++  const auto en_save_start = std::chrono::steady_clock::now();  // SDK 0272
+   const VkResult result = dfn.vkGetPipelineCacheData(vulkan_device->GetDevice(),
+                                                      driver_pipeline_cache_, &size, data.data());
++  const auto en_save_fetched = std::chrono::steady_clock::now();
+   if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+     return;
+   }
+@@ -1117,7 +1119,12 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+     }
+   }
+   driver_pipeline_cache_saved_size_ = size;
+-  REXGPU_INFO("Driver pipeline cache: {} bytes saved", size);
++  const auto en_ms = [](auto from, auto to) {
++    return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
++  };
++  REXGPU_INFO("Driver pipeline cache: {} bytes saved ({} ms to fetch, {} ms to write)", size,
++              en_ms(en_save_start, en_save_fetched),
++              en_ms(en_save_fetched, std::chrono::steady_clock::now()));
+ }
+ 
+ void VulkanPipelineCache::DestroyDriverPipelineCache() {

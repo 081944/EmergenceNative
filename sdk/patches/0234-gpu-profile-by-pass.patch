@@ -1,0 +1,136 @@
+Subject: EN_GPU_PASSES=1: the GPU profile pass by pass, and once without pixels
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0233)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: on the Mali-G720 half of a frame's 45 ms is in twelve colour passes the profile counts as
+ "other", and it cannot say which or why. With EN_GPU_PROFILE=1 and EN_GPU_PASSES=1 every 10 s all
+ passes of one frame are logged with time, draws, vertices, size and shaders, then those of the next
+ frame with the scissor of every draw outside an occlusion query cut to one pixel: what is left is
+ vertex and tiling work. That frame is shown broken. A measurement; nothing changes when it is unset.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index a454778..6a48528 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -315,6 +315,21 @@ struct EnGpuProfile {
+   u64 marks[kKinds] = {};
+   u64 frames = 0, dropped = 0;
+   std::chrono::steady_clock::time_point logged = std::chrono::steady_clock::now();
++  // SDK 0234, EN_GPU_PASSES=1 together with EN_GPU_PROFILE=1 (measurement, default off): every 10 s
++  // each pass of one frame is logged, then the same for the next frame with the scissor of every
++  // draw outside an occlusion query cut to one pixel. What is left there is vertex and tiling work,
++  // so the difference between the two is the pixels. That one frame is shown broken.
++  struct Pass {
++    u32 draws = 0, width = 0, height = 0, right = 0, bottom = 0;
++    u64 vertices = 0, vs = 0, ps_first = 0, ps_last = 0;
++  };
++  bool passes = false;
++  bool no_pixels = false;
++  u32 next_list = 1;
++  u32 list[3] = {};  // per slot: 0 not listed, 1 as it is, 2 without pixels
++  Pass open_pass, closed_pass;
++  std::vector<Pass> pass_of_mark[3];
++  std::chrono::steady_clock::time_point listed = std::chrono::steady_clock::now();
+ };
+ EnGpuProfile g_en_gpu;
+ // SDK 0119, EN_REPLAY_THREAD=1 (default off). A submission's commands are recorded into the
+@@ -4935,6 +4950,11 @@ void VulkanCommandProcessor::EnGpuMark(u32 kind) {
+         }
+       }
+       gp.results.resize(size_t{2} * EnGpuProfile::kMarks);
++      const char* const passes = std::getenv("EN_GPU_PASSES");
++      gp.passes = passes && passes[0] == '1';
++      for (u32 i = 0; i < 3 && gp.passes; ++i) {
++        gp.pass_of_mark[i].resize(EnGpuProfile::kMarks);
++      }
+       REXGPU_INFO("EN gpu profile: {} (timestamp period {:.1f} ns)", gp.on ? "on" : "no query pools",
+                   gp.period_ms * 1e6);
+     }
+@@ -4964,8 +4984,18 @@ void VulkanCommandProcessor::EnGpuMark(u32 kind) {
+           if (k == 0 || gp.results[2 * i] < gp.results[2 * i - 2]) {
+             continue;
+           }
+-          gp.ms[k] += static_cast<double>(gp.results[2 * i] - gp.results[2 * i - 2]) * gp.period_ms;
++          const double en_mark_ms =
++              static_cast<double>(gp.results[2 * i] - gp.results[2 * i - 2]) * gp.period_ms;
++          gp.ms[k] += en_mark_ms;
+           ++gp.marks[k];
++          if (gp.list[slot]) {
++            const EnGpuProfile::Pass& pass = gp.pass_of_mark[slot][i];
++            REXGPU_INFO("EN gpu pass {} f{} #{} kind {}: {:.2f} ms, {} draws, {} vertices, target "
++                        "{}x{}, drawn to {}x{}, vs {:016X}, ps {:016X} to {:016X}",
++                        gp.list[slot] == 2 ? "no pixels" : "as it is", gp.frame[slot], i, k,
++                        en_mark_ms, pass.draws, pass.vertices, pass.width, pass.height, pass.right,
++                        pass.bottom, pass.vs, pass.ps_first, pass.ps_last);
++          }
+         }
+         ++gp.frames;
+         gp.dropped += whole ? 0 : 1;
+@@ -4997,12 +5027,24 @@ void VulkanCommandProcessor::EnGpuMark(u32 kind) {
+     }
+     gp.frame[slot] = frame_current_;
+     gp.count[slot] = 0;
++    gp.list[slot] = 0;
++    gp.no_pixels = false;
++    if (gp.passes && (gp.next_list == 2 || now - gp.listed >= std::chrono::seconds(10))) {
++      gp.list[slot] = gp.next_list;
++      gp.no_pixels = gp.next_list == 2;
++      gp.next_list = gp.next_list == 1 ? 2 : 1;
++      gp.listed = now;
++    }
+     deferred_command_buffer_.CmdVkResetQueryPool(gp.pools[slot], 0, EnGpuProfile::kMarks);
+   }
+   if (gp.count[slot] >= EnGpuProfile::kMarks) {
+     return;
+   }
+   gp.kind[slot][gp.count[slot]] = static_cast<u8>(kind);
++  if (gp.list[slot]) {
++    gp.pass_of_mark[slot][gp.count[slot]] = gp.closed_pass;
++  }
++  gp.closed_pass = {};
+   deferred_command_buffer_.CmdVkWriteTimestamp(gp.pools[slot], gp.count[slot]);
+   ++gp.count[slot];
+ }
+@@ -5038,6 +5080,8 @@ void VulkanCommandProcessor::EndRenderPass() {
+              : g_en_gpu.draw_msaa                             ? 1
+                                                               : 2;
+     }
++    g_en_gpu.closed_pass = g_en_gpu.open_pass;
++    g_en_gpu.open_pass = {};
+     EnGpuMark(kind);
+     g_en_gpu.pass_draws = 0;
+     g_en_gpu.pass_clear_quads = 0;
+@@ -7462,6 +7506,23 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     ++g_en_gpu.pass_draws;
+     g_en_gpu.pass_clear_quads += msaa_clear_quad_redraw_ ? 1 : 0;
+     g_en_gpu.pass_colour = g_en_gpu.pass_colour || (pixel_shader && normalized_color_mask);
++    if (g_en_gpu.passes) {
++      EnGpuProfile::Pass& pass = g_en_gpu.open_pass;
++      const u64 ps = pixel_shader ? pixel_shader->GetUcodeDataHash() : 0;
++      if (!pass.draws++) {
++        pass.vs = vertex_shader->GetUcodeDataHash();
++        pass.ps_first = ps;
++      }
++      pass.ps_last = ps;
++      pass.vertices += primitive_processing_result.host_draw_vertex_count;
++      if (current_framebuffer_) {
++        pass.width = current_framebuffer_->host_extent.width;
++        pass.height = current_framebuffer_->host_extent.height;
++      }
++      pass.right = std::max(pass.right, u32(dynamic_scissor_.offset.x) + dynamic_scissor_.extent.width);
++      pass.bottom =
++          std::max(pass.bottom, u32(dynamic_scissor_.offset.y) + dynamic_scissor_.extent.height);
++    }
+   }
+ 
+   if (active_occlusion_query_.valid && !active_occlusion_query_.begun) {
+@@ -10183,6 +10244,10 @@ void VulkanCommandProcessor::UpdateDynamicState(
+   scissor_rect.offset.y = static_cast<i32>(scissor.offset[1]);
+   scissor_rect.extent.width = scissor.extent[0];
+   scissor_rect.extent.height = scissor.extent[1];
++  if (g_en_gpu.no_pixels && !active_occlusion_query_.valid) {  // SDK 0234
++    scissor_rect.extent.width = std::min(scissor_rect.extent.width, u32(1));
++    scissor_rect.extent.height = std::min(scissor_rect.extent.height, u32(1));
++  }
+   SetScissor(scissor_rect);
+ 
+   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {

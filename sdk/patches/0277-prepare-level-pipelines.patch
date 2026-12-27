@@ -1,0 +1,575 @@
+Subject: EN_PREPARE=<threads>: compile a level's stored pipelines before their draws, without libraries
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0276)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: ARM's driver has no pipeline libraries, so a pipeline seen for the first time costs 84 to 87 ms in
+ play, against 9 ms from the driver's cache. The titles hand their shaders over when a level loads
+ (rex::perf::EarlyShaderPush, EN_<title>_EARLY_SHADERS=1), and the stored list says which pipelines each was
+ drawn with (Gears 3 on a Mali-G720: 795 of 806 were in it). With this switch those pipelines are compiled on
+ one to four low-priority threads, 64 at a time, the newest shaders first and before others those whose vertex
+ shader has arrived too. They go into the driver's cache only: each is destroyed at once, and the shader
+ modules after each batch. Nothing is shared with the draws.
+ Guards: a file names what is being compiled, and what a run did not finish is never tried again; stops at
+ EN_PREPARE_MAX_MB (200) of driver cache; pauses while the game is in the background; off with pipeline
+ libraries and with gpu.vulkan.map_release=2. Unset: no thread, nothing else changes.
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+index b606e31..9fc0139 100644
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -118,6 +118,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+   virtual void SaveCachesNow() {}
+   /** SDK 0276: the same soon, when that is switched on; never waits for it. */
+   virtual void SaveCachesSoon() {}
++  /** SDK 0277: the window is back. */
++  virtual void SurfaceResumed() {}
+   virtual void InvalidateGPUMemory();
+ 
+   // "Desired" is for the external thread managing the post processing effect.
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+index c3cb87d..a441a61 100644
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -141,6 +141,9 @@ void XenosGraphicsDriverBase::ResumeSurface(const NativeWindow& window) {
+   }
+   surface_suspended_ = false;
+   REXGPU_INFO("Presentation resumed on a new window surface");
++  if (command_processor_) {
++    command_processor_->SurfaceResumed();  // SDK 0277
++  }
+ }
+ 
+ void XenosGraphicsDriverBase::RenderOverlays(ImDrawData& draw_data) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+index d3eebe2..925e600 100644
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -135,9 +135,15 @@ class VulkanCommandProcessor : public CommandProcessor {
+   }
+   void SaveCachesSoon() override {  // SDK 0276
+     if (pipeline_cache_) {
++      pipeline_cache_->EnPausePrepare(true);  // SDK 0277
+       pipeline_cache_->EnRequestCacheSave(true);
+     }
+   }
++  void SurfaceResumed() override {  // SDK 0277
++    if (pipeline_cache_) {
++      pipeline_cache_->EnPausePrepare(false);
++    }
++  }
+   void InvalidateGPUMemory() override;
+   void InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
+                                bool blocking) override;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 7018a0c..aca3c2d 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -32,6 +32,7 @@
+ #include <filesystem>
+ #include <fstream>
+ #include <mutex>
++#include <optional>
+ #include <system_error>
+ #include <thread>
+ #include <cstdint>
+@@ -375,13 +376,20 @@ bool VulkanPipelineCache::Initialize() {
+     en_save_enabled_.store(true, std::memory_order_release);
+     REXGPU_INFO("EN cache save: when a map load starts and when the game goes to the background");
+   }
+-  rex::perf::EarlyShadersWanted(early_shaders_);
++  // SDK 0277, EN_PREPARE=<threads> (unset: nothing changes): only without pipeline libraries, and not
++  // while a map release may replace the driver's cache. The thread starts with the stored list.
++  if (const char* const en_prepare = std::getenv("EN_PREPARE");
++      en_prepare && !pipeline_libraries_ && map_release_ != 2 && !edram_fragment_shader_interlock) {
++    en_prepare_threads_ = static_cast<u32>(std::clamp(std::atoi(en_prepare), 0, 4));
++  }
++  rex::perf::EarlyShadersWanted(early_shaders_ || en_prepare_threads_ != 0);
+ 
+   return true;
+ }
+ 
+ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root,
+                                                   u32 title_id, bool blocking) {
++  EnStopPrepare();  // SDK 0277
+   ShutdownShaderStorage();
+   {
+     std::lock_guard<std::mutex> lock(creation_request_lock_);
+@@ -1024,6 +1032,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+ #endif
+     std::_Exit(0);
+   }
++  if (en_prepare_threads_) {
++    EnStartPrepare(pipeline_stored_descriptions);  // SDK 0277
++  }
+   storage_.cache_root = cache_root;
+   storage_.title_id = title_id;
+ 
+@@ -1337,6 +1348,371 @@ void VulkanPipelineCache::ReleaseEarlierMaps() {
+           .count());
+ }
+ 
++void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescription>& stored_list) {
++  if (driver_pipeline_cache_ == VK_NULL_HANDLE || driver_pipeline_cache_path_.empty()) {
++    return;
++  }
++  auto state = std::make_unique<EnPrepareState>();
++  const std::string base_path = rex::string::PathToUTF8(driver_pipeline_cache_path_);
++  state->running_path = base_path + ".preparing";
++  state->skip_path = base_path + ".skip";
++  // What an earlier run began and did not finish is never tried again: the driver may have
++  // crashed on it. (A game killed at that moment costs these one or two their preparation only.)
++  std::unordered_set<u64> skip;
++  const auto read_hashes = [](const std::string& path) {
++    std::vector<u64> hashes;
++    if (std::FILE* file = std::fopen(path.c_str(), "rb")) {
++      u64 hash;
++      while (hashes.size() < 65536 && std::fread(&hash, sizeof(hash), 1, file) == 1) {
++        if (hash) {
++          hashes.push_back(hash);
++        }
++      }
++      std::fclose(file);
++    }
++    return hashes;
++  };
++  const std::vector<u64> unfinished = read_hashes(state->running_path);
++  for (u64 hash : read_hashes(state->skip_path)) {
++    skip.insert(hash);
++  }
++  if (!unfinished.empty()) {
++    if (std::FILE* file = std::fopen(state->skip_path.c_str(), "ab")) {
++      std::fwrite(unfinished.data(), sizeof(u64), unfinished.size(), file);
++      std::fclose(file);
++    }
++    skip.insert(unfinished.begin(), unfinished.end());
++  }
++  state->running_file = std::fopen(state->running_path.c_str(), "wb");
++  if (!state->running_file) {
++    REXGPU_WARN("EN prepare: off, its marker file cannot be written");
++    return;
++  }
++  std::setvbuf(state->running_file, nullptr, _IONBF, 0);
++
++  size_t left_out = 0, skipped = 0;
++  std::unordered_set<u64> seen;
++  for (const PipelineStoredDescription& stored : stored_list) {
++    PipelineDescription description = stored.description;
++    if (dynamic_draw_state_) {
++      NormalizeForDynamicDrawState(description);
++    }
++    const u64 hash = description.GetHash();
++    if (!seen.insert(hash).second || pipelines_.find(description) != pipelines_.end()) {
++      continue;
++    }
++    if (skip.count(hash)) {
++      ++skipped;
++      continue;
++    }
++    const SPIRVShaderTranslator::Modification vertex_modification(
++        description.vertex_shader_modification);
++    const auto vertex_it = shaders_.find(description.vertex_shader_hash);
++    const auto pixel_it = shaders_.find(description.pixel_shader_hash);
++    // The stages made from guest shaders alone; the others' modules belong to another thread.
++    if (description.geometry_shader != PipelineGeometryShader::kNone ||
++        Shader::IsHostVertexShaderTypeDomain(vertex_modification.vertex.host_vertex_shader_type) ||
++        vertex_it == shaders_.end() ||
++        (description.pixel_shader_hash && pixel_it == shaders_.end())) {
++      ++left_out;
++      continue;
++    }
++    // Render passes are made and looked up on this thread only, so they are all taken now.
++    if (!(command_processor_.GetVulkanSettings().dynamic_rendering.Get() &&
++          command_processor_.GetVulkanDevice()->GetProperties().dynamicRendering) &&
++        !state->render_passes.count(description.render_pass_key.key)) {
++      const VkRenderPass render_pass =
++          render_target_cache_.GetHostRenderTargetsRenderPass(description.render_pass_key);
++      if (render_pass == VK_NULL_HANDLE) {
++        ++left_out;
++        continue;
++      }
++      state->render_passes.emplace(description.render_pass_key.key, render_pass);
++    }
++    // Shader objects stay where they are, with their microcode, until Shutdown.
++    state->shaders.emplace(description.vertex_shader_hash, vertex_it->second.get());
++    if (description.pixel_shader_hash) {
++      state->shaders.emplace(description.pixel_shader_hash, pixel_it->second.get());
++    }
++    state->by_shader[description.pixel_shader_hash ? description.pixel_shader_hash
++                                                   : description.vertex_shader_hash]
++        .push_back(static_cast<u32>(state->list.size()));
++    state->list.push_back(description);
++  }
++  if (state->list.empty()) {
++    std::fclose(state->running_file);
++    state->running_file = nullptr;
++    return;
++  }
++  const char* const max_mb = std::getenv("EN_PREPARE_MAX_MB");
++  state->cache_bytes_max = size_t(max_mb ? std::max(std::atoi(max_mb), 0) : 200) << 20;
++  REXGPU_INFO(
++      "EN prepare: {} stored pipelines wait for their shaders, {} left out, {} never tried again ({} "
++      "new), {} render passes, {} threads, up to {} MB",
++      state->list.size(), left_out, skipped, unfinished.size(), state->render_passes.size(),
++      en_prepare_threads_, state->cache_bytes_max >> 20);
++  en_prepare_ = std::move(state);
++  en_prepare_stop_.store(false, std::memory_order_relaxed);
++  en_prepare_thread_ = rex::platform::Thread::Create({}, [this]() { EnPrepareThread(); });
++  REX_ASSERT(en_prepare_thread_ != nullptr);
++  en_prepare_thread_->SetName("Vulkan Prepare");
++}
++
++void VulkanPipelineCache::EnStopPrepare() {
++  en_prepare_stop_.store(true, std::memory_order_relaxed);
++  if (en_prepare_thread_) {
++    rex::platform::Wait(en_prepare_thread_.get(), false);
++    en_prepare_thread_.reset();
++  }
++  if (en_prepare_ && en_prepare_->running_file) {
++    std::fclose(en_prepare_->running_file);
++    std::remove(en_prepare_->running_path.c_str());
++  }
++  en_prepare_.reset();
++}
++
++void VulkanPipelineCache::EnPrepareThread() {
++  // The pipelines go into the driver's cache only and are destroyed at once: the draw that needs
++  // one still asks for it, and finds it compiled. So nothing here is shared with the draws.
++  constexpr size_t kBatch = 64;
++  const auto lower_priority = [] {
++#if defined(__linux__)
++    setpriority(PRIO_PROCESS, 0, 10);  // this thread only
++#endif
++  };
++  lower_priority();
++  EnPrepareState& state = *en_prepare_;
++  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++  SPIRVShaderTranslator translator(SPIRVShaderTranslator::Features(vulkan_device),
++                                   render_target_cache_.IsMSAA2xAttachmentsSupported(),
++                                   render_target_cache_.IsMSAA2xNoAttachmentsSupported(), false,
++                                   render_target_cache_.GetDrawResolutionScaleX(),
++                                   render_target_cache_.GetDrawResolutionScaleY());
++  string::StringBuffer disassembly;
++  std::unordered_set<u64> arrived;
++  std::vector<u32> waiting;  // indices into state.list, the newest shader's last
++  u32 handed_over = 0, made_both = 0, made_pixel = 0, failed = 0;
++  u64 made_total = 0, batch_ms = 0;
++  size_t cache_bytes = 0;
++  bool full = false;
++  auto last_log = std::chrono::steady_clock::now();
++
++  struct Item {
++    explicit Item(const PipelineDescription& description) : pipeline(description, Pipeline()) {}
++    std::pair<const PipelineDescription, Pipeline> pipeline;
++    PipelineCreationArguments arguments;
++  };
++
++  while (!en_prepare_stop_.load(std::memory_order_relaxed)) {
++    rex::perf::EarlyShaders shaders;
++    while (rex::perf::EarlyShaderPop(&shaders)) {
++      for (const std::vector<u32>* const words : {&shaders.vertex, &shaders.pixel}) {
++        if (words->empty()) {
++          continue;
++        }
++        const u64 hash = XXH3_64bits(words->data(), words->size() * sizeof(u32));
++        if (!arrived.insert(hash).second) {
++          continue;
++        }
++        ++handed_over;
++        if (const auto found = state.by_shader.find(hash); found != state.by_shader.end()) {
++          waiting.insert(waiting.end(), found->second.begin(), found->second.end());
++        }
++      }
++    }
++    if (const auto now = std::chrono::steady_clock::now(); now - last_log >= std::chrono::seconds(5)) {
++      last_log = now;
++      u32 asked_ready, asked_other;
++      {
++        std::lock_guard<std::mutex> lock(en_prepare_lock_);
++        asked_ready = std::exchange(en_prepare_asked_ready_, 0);
++        asked_other = std::exchange(en_prepare_asked_other_, 0);
++      }
++      if (handed_over || made_both || made_pixel || failed || asked_ready || asked_other) {
++        REXGPU_INFO(
++            "EN prepare 5 s: {} shaders handed over, made {} with both shaders here and {} with the "
++            "pixel shader only in {} ms, {} failed; {} in all, {} waiting, cache {} MB; draws asked for "
++            "{} new pipelines, {} of them prepared",
++            handed_over, made_both, made_pixel, batch_ms, failed, made_total, waiting.size(),
++            cache_bytes >> 20, asked_ready + asked_other, asked_ready);
++        handed_over = made_both = made_pixel = failed = 0;
++        batch_ms = 0;
++      }
++    }
++    if (full || waiting.empty() || en_prepare_paused_.load(std::memory_order_relaxed)) {
++      std::this_thread::sleep_for(std::chrono::milliseconds(100));
++      continue;
++    }
++    if (dfn.vkGetPipelineCacheData(device, driver_pipeline_cache_, &cache_bytes, nullptr) !=
++            VK_SUCCESS ||
++        cache_bytes >= state.cache_bytes_max) {
++      full = true;
++      REXGPU_INFO("EN prepare: stopped, the driver's cache has {} MB", cache_bytes >> 20);
++      continue;
++    }
++
++    // The newest first, and before all others those whose vertex shader is here as well.
++    std::vector<u32> batch;
++    std::vector<bool> taken(waiting.size(), false);
++    for (int pass = 0; pass < 2 && batch.size() < kBatch; ++pass) {
++      for (size_t i = waiting.size(); i-- > 0 && batch.size() < kBatch;) {
++        if (taken[i]) {
++          continue;
++        }
++        const bool both = arrived.count(state.list[waiting[i]].vertex_shader_hash) != 0;
++        if (pass == 0 && !both) {
++          continue;
++        }
++        taken[i] = true;
++        batch.push_back(waiting[i]);
++        ++(both ? made_both : made_pixel);
++      }
++    }
++    size_t kept = 0;
++    for (size_t i = 0; i < waiting.size(); ++i) {
++      if (!taken[i]) {
++        waiting[kept++] = waiting[i];
++      }
++    }
++    waiting.resize(kept);
++
++    // Shader objects and modules of this batch's own, let go of with it.
++    const auto batch_start = std::chrono::steady_clock::now();
++    std::unordered_map<u64, std::unique_ptr<VulkanShader>> objects;
++    const auto translate = [&](u64 hash, u64 modification) -> VulkanShader::VulkanTranslation* {
++      std::unique_ptr<VulkanShader>& object = objects[hash];
++      if (!object) {
++        const VulkanShader& source = *state.shaders.find(hash)->second;
++        object = std::make_unique<VulkanShader>(vulkan_device, source.GetType(), hash,
++                                                source.GetUcodeData().data(),
++                                                source.GetUcodeData().size(), std::endian::native);
++        object->AnalyzeUcode(disassembly, {});
++      }
++      bool is_new = false;
++      auto* const translation = static_cast<VulkanShader::VulkanTranslation*>(
++          object->GetOrCreateTranslation(modification, &is_new));
++      if (!translation->IsTranslated()) {
++        translator.TranslateAnalyzedShader(*translation);
++      }
++      return translation->IsValid() && translation->GetOrCreateShaderModule() != VK_NULL_HANDLE
++                 ? translation
++                 : nullptr;
++    };
++    std::vector<std::unique_ptr<Item>> items;
++    for (u32 index : batch) {
++      if (en_prepare_stop_.load(std::memory_order_relaxed)) {
++        return;
++      }
++      const PipelineDescription& description = state.list[index];
++      {
++        std::lock_guard<std::mutex> lock(en_prepare_lock_);
++        if (en_prepare_asked_.count(description.GetHash())) {
++          continue;  // a draw was faster
++        }
++      }
++      auto item = std::make_unique<Item>(description);
++      PipelineCreationArguments& arguments = item->arguments;
++      arguments.pipeline = &item->pipeline;
++      arguments.en_prepare = true;
++      arguments.vertex_shader =
++          translate(description.vertex_shader_hash, description.vertex_shader_modification);
++      arguments.pixel_shader =
++          description.pixel_shader_hash
++              ? translate(description.pixel_shader_hash, description.pixel_shader_modification)
++              : nullptr;
++      if (!arguments.vertex_shader || (description.pixel_shader_hash && !arguments.pixel_shader)) {
++        ++failed;
++        continue;
++      }
++      const auto& vertex_shader =
++          static_cast<const VulkanShader&>(arguments.vertex_shader->GetShader());
++      const VulkanShader* const pixel_shader =
++          arguments.pixel_shader
++              ? &static_cast<const VulkanShader&>(arguments.pixel_shader->GetShader())
++              : nullptr;
++      arguments.pipeline_layout = command_processor_.GetPipelineLayout(
++          pixel_shader ? pixel_shader->GetTextureBindingsAfterTranslation().size() : 0,
++          pixel_shader ? pixel_shader->GetSamplerBindingsAfterTranslation().size() : 0,
++          vertex_shader.GetTextureBindingsAfterTranslation().size(),
++          vertex_shader.GetSamplerBindingsAfterTranslation().size());
++      if (!arguments.pipeline_layout) {
++        ++failed;
++        continue;
++      }
++      if (const auto found = state.render_passes.find(description.render_pass_key.key);
++          found != state.render_passes.end()) {
++        arguments.render_pass = found->second;
++      }
++      items.push_back(std::move(item));
++    }
++
++    std::atomic<size_t> next{0};
++    std::atomic<u32> batch_made{0}, batch_failed{0};
++    const auto work = [&](u32 slot) {
++      while (!en_prepare_stop_.load(std::memory_order_relaxed)) {
++        const size_t i = next.fetch_add(1);
++        if (i >= items.size()) {
++          break;
++        }
++        Item& item = *items[i];
++        const u64 hash = item.pipeline.first.GetHash();
++        EnMarkPreparing(slot, hash);
++        const bool created = CreatePipeline(item.arguments);
++        EnMarkPreparing(slot, 0);
++        const VkPipeline pipeline = item.pipeline.second.pipeline.load(std::memory_order_acquire);
++        if (pipeline != VK_NULL_HANDLE) {
++          dfn.vkDestroyPipeline(device, pipeline, nullptr);
++        }
++        if (!created || pipeline == VK_NULL_HANDLE) {
++          batch_failed.fetch_add(1);
++          continue;
++        }
++        batch_made.fetch_add(1);
++        std::lock_guard<std::mutex> lock(en_prepare_lock_);
++        en_prepare_made_.insert(hash);
++      }
++    };
++    std::vector<std::unique_ptr<rex::platform::Thread>> helpers;
++    for (u32 slot = 1; slot < en_prepare_threads_ && slot < items.size(); ++slot) {
++      auto helper = rex::platform::Thread::Create({}, [&work, &lower_priority, slot]() {
++        lower_priority();
++        work(slot);
++      });
++      if (helper) {
++        helper->SetName("Vulkan Prepare");
++        helpers.push_back(std::move(helper));
++      }
++    }
++    work(0);
++    for (const auto& helper : helpers) {
++      rex::platform::Wait(helper.get(), false);
++    }
++    made_total += batch_made.load();
++    failed += batch_failed.load();
++    batch_ms += static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
++                                     std::chrono::steady_clock::now() - batch_start)
++                                     .count());
++  }
++}
++
++void VulkanPipelineCache::EnMarkPreparing(u32 slot, u64 hash) {
++  std::lock_guard<std::mutex> lock(en_prepare_mark_lock_);
++  std::FILE* const file = en_prepare_->running_file;
++  std::fseek(file, static_cast<long>(slot * sizeof(hash)), SEEK_SET);
++  std::fwrite(&hash, sizeof(hash), 1, file);
++  en_prepare_running_.fetch_add(hash ? 1 : -1, std::memory_order_acq_rel);
++}
++
++void VulkanPipelineCache::EnEndPrepareNow() {
++  en_prepare_stop_.store(true, std::memory_order_relaxed);
++  // Let what the driver is on finish, or it would never be tried again; half a second at most.
++  for (int i = 0; i < 50 && en_prepare_running_.load(std::memory_order_acquire) > 0; ++i) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(10));
++  }
++}
++
+ void VulkanPipelineCache::EnRequestCacheSave(bool background) {
+   if (!en_save_enabled_.load(std::memory_order_acquire)) {
+     return;
+@@ -1378,6 +1754,7 @@ void VulkanPipelineCache::EnSaveThread() {
+ }
+ 
+ void VulkanPipelineCache::Shutdown() {
++  EnStopPrepare();  // SDK 0277: before anything it uses goes away
+   // SDK 0276: before the save below, and before the driver's cache goes away.
+   if (en_save_thread_) {
+     en_save_enabled_.store(false, std::memory_order_release);
+@@ -1980,6 +2357,12 @@ bool VulkanPipelineCache::ConfigurePipeline(
+     return pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr;
+   }
+ 
++  if (en_prepare_thread_) {  // SDK 0277
++    const u64 hash = description.GetHash();
++    std::lock_guard<std::mutex> lock(en_prepare_lock_);
++    en_prepare_asked_.insert(hash);
++    ++(en_prepare_made_.count(hash) ? en_prepare_asked_ready_ : en_prepare_asked_other_);
++  }
+   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
+   pipeline.second.map_generation = map_generation_;
+   PipelineCreationArguments creation_arguments_real;
+@@ -3974,8 +4357,11 @@ u32 VulkanPipelineCache::FillPipelineDynamicStates(std::array<VkDynamicState, 14
+ 
+ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creation_arguments,
+                                          VkShaderModule fragment_shader_override) {
+-  rex::perf::EventTimer event_timer(rex::perf::GetFrameEvents().pipeline_us,
+-                                    rex::perf::GetFrameEvents().pipelines_created);
++  std::optional<rex::perf::EventTimer> event_timer;
++  if (!creation_arguments.en_prepare) {  // SDK 0277: no draw waits for those
++    event_timer.emplace(rex::perf::GetFrameEvents().pipeline_us,
++                        rex::perf::GetFrameEvents().pipelines_created);
++  }
+   VkPipeline existing_pipeline =
+       creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire);
+   bool is_placeholder =
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index d7e0870..33aabfe 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -142,7 +142,12 @@ class VulkanPipelineCache {
+   bool IsCreatingPipelines() const;
+   /** The driver's pipeline cache to its file, now; any thread (a host about to end the process
+    * without Shutdown). */
+-  void SaveDriverPipelineCacheNow() { SaveDriverPipelineCache(); }
++  void SaveDriverPipelineCacheNow() {
++    EnEndPrepareNow();
++    SaveDriverPipelineCache();
++  }
++  /** SDK 0277: no preparation while the game is in the background; any thread. */
++  void EnPausePrepare(bool pause) { en_prepare_paused_.store(pause, std::memory_order_relaxed); }
+   /** SDK 0276, EN_SAVE_CACHE=1: the same soon, on a low-priority thread of its own, when pipelines
+    * were made since the last save; any thread, never waits for the save. */
+   void EnRequestCacheSave(bool background);
+@@ -363,6 +368,8 @@ class VulkanPipelineCache {
+     LibraryMode library_mode = LibraryMode::kNormal;
+     /** SDK 0239: eight format words, then 1 (the fragment stage's specialization constants). */
+     const std::array<u32, 9>* en_formats = nullptr;
++    /** SDK 0277: made for the driver's cache only, not counted as a pipeline of the frame. */
++    bool en_prepare = false;
+     /** kBuildParts: which shader libraries (bit 0 pre-rasterization, bit 1 fragment). */
+     u8 library_parts = 0b11;
+     /** kEarlyPart (BuildEarlyPart): one shader library of a shader handed over early; nothing
+@@ -685,6 +692,35 @@ class VulkanPipelineCache {
+   std::mutex driver_pipeline_cache_save_lock_;
+   std::atomic<u64> driver_pipeline_cache_new_{0};
+   std::chrono::steady_clock::time_point driver_pipeline_cache_saved_at_{};
++  // SDK 0277, EN_PREPARE=<threads>: without pipeline libraries, the stored pipelines of the shaders
++  // a level hands over are compiled into the driver's cache in the background.
++  struct EnPrepareState {
++    std::vector<PipelineDescription> list;
++    // By the pixel shader's hash, or the vertex shader's when there is no pixel shader.
++    std::unordered_map<u64, std::vector<u32>> by_shader;
++    std::unordered_map<u64, const VulkanShader*> shaders;
++    std::unordered_map<u32, VkRenderPass> render_passes;
++    std::string running_path, skip_path;
++    std::FILE* running_file = nullptr;  // one hash for each thread, 0 when it is on nothing
++    size_t cache_bytes_max = 0;
++  };
++  void EnStartPrepare(const std::vector<PipelineStoredDescription>& stored_list);
++  void EnStopPrepare();
++  void EnPrepareThread();
++  void EnMarkPreparing(u32 slot, u64 hash);
++  void EnEndPrepareNow();
++  u32 en_prepare_threads_ = 0;
++  std::unique_ptr<EnPrepareState> en_prepare_;
++  std::unique_ptr<rex::platform::Thread> en_prepare_thread_;
++  std::atomic<bool> en_prepare_stop_{false};
++  std::atomic<bool> en_prepare_paused_{false};
++  std::atomic<i32> en_prepare_running_{0};
++  std::mutex en_prepare_mark_lock_;
++  std::mutex en_prepare_lock_;  // the four below
++  std::unordered_set<u64> en_prepare_made_;
++  std::unordered_set<u64> en_prepare_asked_;
++  u32 en_prepare_asked_ready_ = 0;
++  u32 en_prepare_asked_other_ = 0;
+   // SDK 0276, EN_SAVE_CACHE=1.
+   void EnSaveThread();
+   std::unique_ptr<rex::platform::Thread> en_save_thread_;

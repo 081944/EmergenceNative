@@ -1,0 +1,129 @@
+Subject: EN_PERF_HINT=1: Android's performance hints for the two heavy threads; which cores are allowed
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0302)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: Gears 2 "Free Parking" on a tablet that warms up. EN_BIG_CORES=3 (0301) held the command thread on its two
+ large cores for 50 s; then, between thermal status 1 and 2, it ran on the small cores although every call to keep
+ it succeeded. That looks like cores taken away by the system, which is not proven: the new "EN cores allowed" line
+ (with EN_BIG_CORES) shows the masks before they are set again, the cores online and the group.
+ EN_PERF_HINT asks the system instead of forcing it. Needs Android 13; off by default. Not run yet.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index d3187b5..24bda83 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -478,6 +478,44 @@ bool EnReadTaskTicks(const std::string& path, u64& ticks, std::string* name) {
+ #endif
+ 
+ #if REX_PLATFORM_LINUX
++// SDK 0303, EN_PERF_HINT=1 (or the frame time wanted, in ms; 1 is 35): Android's performance hints (API 33).
++// The system is told which two threads make the frame and how long each frame took, and chooses clocks and
++// cores for them itself. Needs the busiest guest thread, so EN_BIG_CORES=log is on with it.
++struct EnPerfHint {
++  void* manager = nullptr;
++  void* session = nullptr;
++  int guest = 0;
++  i64 target_ns = 0;
++  void* (*create)(void*, const i32*, size_t, i64) = nullptr;
++  int (*report)(void*, i64) = nullptr;
++  void (*close)(void*) = nullptr;
++  std::chrono::steady_clock::time_point last;
++  u32 reported = 0, refused = 0;
++};
++
++EnPerfHint& GetEnPerfHint() {
++  static EnPerfHint hint = [] {
++    EnPerfHint h;
++    const char* v = std::getenv("EN_PERF_HINT");
++    const int ms = v ? std::atoi(v) : 0;
++    if (ms <= 0) return h;
++    void* lib = dlopen("libandroid.so", RTLD_NOW);
++    const auto get = lib ? reinterpret_cast<void* (*)()>(dlsym(lib, "APerformanceHint_getManager")) : nullptr;
++    if (get) {
++      h.create = reinterpret_cast<decltype(h.create)>(dlsym(lib, "APerformanceHint_createSession"));
++      h.report =
++          reinterpret_cast<decltype(h.report)>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
++      h.close = reinterpret_cast<decltype(h.close)>(dlsym(lib, "APerformanceHint_closeSession"));
++      if (h.create && h.report && h.close) h.manager = get();
++    }
++    h.target_ns = i64(ms == 1 ? 35 : ms) * 1000000;
++    REXGPU_INFO("EN perf hint: {}, {} ms a frame", h.manager ? "on" : "not offered by this device",
++                h.target_ns / 1000000);
++    return h;
++  }();
++  return hint;
++}
++
+ // SDK 0300, EN_BIG_CORES. log: which CPU cluster the command thread and the busiest guest thread run
+ // on, every 5 s. 1: that, and the command thread may only run on the large cores (highest clock at
+ // least three quarters of the fastest core's). 2: also guest threads that use over a quarter of a core.
+@@ -488,6 +526,7 @@ bool EnReadTaskTicks(const std::string& path, u64& ticks, std::string* name) {
+ void EnBigCoresFrame() {
+   static const int mode = [] {
+     const char* v = std::getenv("EN_BIG_CORES");
++    if (!v && GetEnPerfHint().manager) v = "log";
+     return !v ? 0 : !std::strcmp(v, "log") ? 1 : v[0] >= '1' && v[0] <= '3' ? v[0] - '0' + 1 : 0;
+   }();
+   if (!mode) return;
+@@ -553,6 +592,16 @@ void EnBigCoresFrame() {
+   }
+   ++frames;
+   const auto now = std::chrono::steady_clock::now();
++  EnPerfHint& hint = GetEnPerfHint();
++  if (hint.session) {
++    const i64 took = std::chrono::duration_cast<std::chrono::nanoseconds>(now - hint.last).count();
++    // A load is not a frame.
++    if (took > 0 && took < 250000000) {
++      ++hint.reported;
++      hint.refused += hint.report(hint.session, took) != 0;
++    }
++  }
++  hint.last = now;
+   const double seconds = std::chrono::duration<double>(now - tick).count();
+   if (seconds < 5.0) return;
+   tick = now;
+@@ -570,6 +619,23 @@ void EnBigCoresFrame() {
+   const double tick_rate = static_cast<double>(sysconf(_SC_CLK_TCK));
+   int best = 0;
+   int kept = 0;
++  // What the kernel allows now, before anything is set again: it widens a mask whose cores it has taken away.
++  const auto allowed = [](int tid) {
++    cpu_set_t set;
++    CPU_ZERO(&set);
++    std::string text;
++    if (sched_getaffinity(tid, sizeof(set), &set)) return std::string("?");
++    for (int i = 0; i < cpus; ++i) {
++      if (CPU_ISSET(i, &set)) text += std::to_string(i);
++    }
++    return text;
++  };
++  const std::string command_allowed = allowed(0), guest_allowed = busiest ? allowed(busiest) : "-";
++  char online[64] = "?", group[128] = "?";
++  EnReadSmall("/sys/devices/system/cpu/online", online, sizeof(online));
++  EnReadSmall("/proc/self/cpuset", group, sizeof(group));
++  online[std::strcspn(online, "\n")] = 0;
++  group[std::strcspn(group, "\n")] = 0;
+   std::unordered_map<int, Guest> seen;
+   if (DIR* d = opendir("/proc/self/task")) {
+     while (dirent* e = readdir(d)) {
+@@ -606,6 +672,21 @@ void EnBigCoresFrame() {
+   REXGPU_INFO("EN cores 5 s: command thread on {}; {} on {}; busiest guest thread now at {:.0f}%, {} kept on "
+               "large cores", shares(command_on), guest_name, shares(guest_on),
+               best ? seen[best].load * 100.0 : 0.0, kept);
++  REXGPU_INFO("EN cores allowed: command thread {}, guest thread {}; online {}, group {}", command_allowed,
++              guest_allowed, online, group);
++  if (hint.manager) {
++    const int heavy = best && seen[best].load > 0.25 ? best : 0;
++    if (heavy && heavy != hint.guest) {
++      if (hint.session) hint.close(hint.session);
++      const i32 tids[2] = {static_cast<i32>(gettid()), heavy};
++      hint.session = hint.create(hint.manager, tids, 2, hint.target_ns);
++      hint.guest = heavy;
++      REXGPU_INFO("EN perf hint: session {} for the command thread and {}", hint.session ? "opened" : "refused",
++                  seen[best].name);
++    }
++    REXGPU_INFO("EN perf hint 5 s: {} frames reported, {} refused", hint.reported, hint.refused);
++    hint.reported = hint.refused = 0;
++  }
+   std::fill(std::begin(command_on), std::end(command_on), 0u);
+   std::fill(std::begin(guest_on), std::end(guest_on), 0u);
+   guests = std::move(seen);

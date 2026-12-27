@@ -19,6 +19,8 @@ import env as project_env
 R = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(R / "tools"))
 import adb_client as a  # noqa: E402
+import device_guard
+device_guard.retired("gowj_roam_check.py", "it leaves en_args.txt on the device for the whole run; it replaces or deletes the save folder; it starts, ends or sleeps the device without checking whose game is running")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--chapter", default="1,2", help="ACT,INDEX for Select Chapter, or 'continue' for the save's checkpoint")

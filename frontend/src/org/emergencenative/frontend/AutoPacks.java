@@ -71,9 +71,8 @@ final class AutoPacks {
             current = null;
             done++;
             if (err != null) {
-                // Said once on Updates (the badge stays); tried again at the next look.
+                // Only for Updates. Packs logged the class already and the message can include addresses.
                 lastError = UpdatesScreen.name(p) + ": " + err;
-                Journal.note("automatic update failed", key + ": " + err);
             }
             if (a.isFinishing()) return;
             a.updateBadgeNow();

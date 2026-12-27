@@ -137,6 +137,9 @@ def main():
     p.add_argument("--args", default="", help="extra SDK settings for this launch, e.g. \"--log.level=debug\"")
     p.add_argument("--press-start-after", type=int, metavar="S", help="send the Start button S seconds after launch")
     a = p.parse_args()
+    if a.action in ("run", "stop"):
+        import device_guard
+        device_guard.retired("owner_gow3.py " + a.action, "it starts, ends or sleeps the device without checking whose game is running")
     serial = adb.pick_device(a.serial)
     if a.action == "install":
         install(serial)

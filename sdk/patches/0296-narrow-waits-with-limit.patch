@@ -1,0 +1,50 @@
+Subject: EN_VERTEX_WAITS=narrow:<n>: narrow waits with a full one now and then
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: with EN_VERTEX_WAITS=narrow (0238) the GPU of a Mali-G720 (r44p1) hangs in Gears 2's hospital: in 4 of 4
+ cool runs that had it as packed otherwise (3 to 5 times each), in 0 of 3 with the switch off. The driver makes its
+ queue anew after 3 to 4 s. No missing barrier was found; the guess is that vertex work gets too far ahead of the pixel work.
+ With a number, the vertex stages wait as they do without the switch after every n-th run of resolves
+ (1: after each). The remembered ranges stay remembered. `narrow` alone is as before. Not run yet.
+diff --git a/src/gpu/xenos/vulkan/shared_memory.cpp b/src/gpu/xenos/vulkan/shared_memory.cpp
+index 6d3093f..428f71a 100644
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -270,13 +270,26 @@ void VulkanSharedMemory::OnRangesRequested(std::span<const std::pair<u32, u32>>
+ bool EnNarrowVertexWaits() {
+   static const bool on = [] {
+     const char* value = std::getenv("EN_VERTEX_WAITS");
+-    const bool narrow = value && !std::strcmp(value, "narrow");
++    const bool narrow = value && !std::strncmp(value, "narrow", 6);
+     if (narrow) REXGPU_INFO("EN vertex waits: narrow, the vertex stages wait only for what they read");
+     return narrow;
+   }();
+   return on;
+ }
+ 
++// SDK 0296, EN_VERTEX_WAITS=narrow:<n>: after every n-th run of resolves the vertex stages wait as they do
++// without the switch, so their work cannot get far ahead of the pixel work. Without a number: never.
++static bool EnFullVertexWaitNow() {
++  static const u32 every = [] {
++    const char* value = std::getenv("EN_VERTEX_WAITS");
++    const int n = value && !std::strncmp(value, "narrow:", 7) ? std::atoi(value + 7) : 0;
++    if (n > 0) REXGPU_INFO("EN vertex waits: a full wait after every {} runs of resolves", n);
++    return static_cast<u32>(std::max(n, 0));
++  }();
++  static u32 count = 0;  // command processor thread
++  return every && ++count % every == 0;
++}
++
+ namespace {
+ constexpr VkPipelineStageFlags kEnVertexStages =
+     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+@@ -361,7 +374,7 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
+         // No pixel shader has read the buffer: what writes it next need not wait for pixel work.
+         src_stage_mask &= ~VkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+       }
+-      if (last_usage_ == Usage::kComputeWrite && usage == Usage::kRead) {
++      if (last_usage_ == Usage::kComputeWrite && usage == Usage::kRead && !EnFullVertexWaitNow()) {
+         // After resolves the reader is nearly always a texture load. The ranges are remembered, and
+         // a draw whose vertices or indices lie in one waits then (EnVertexStagesRead).
+         dst_stage_mask &= ~kEnVertexStages;

@@ -46,17 +46,20 @@ final class Reports {
      * app when the project's own release is built (private/frontend-assets/, see tools/build_apks.py). A build
      * made without them has no inbox and sends nothing.
      */
-    private String base;
+    private String[] bases;
 
-    private String base() throws IOException {
-        if (base == null) try (InputStream in = app.getAssets().open("report-inbox.txt")) {
+    /** The inbox's addresses, in the order to try them (one per line in the file). */
+    private synchronized String[] bases() throws IOException {
+        if (bases == null) try (InputStream in = app.getAssets().open("report-inbox.txt")) {
             byte[] b = new byte[512];
             int n = Math.max(0, in.read(b));
-            String s = new String(b, 0, n, java.nio.charset.StandardCharsets.UTF_8).trim();
-            if (!s.startsWith("https://")) throw new IOException("No report inbox in this build");
-            base = s.endsWith("/") ? s : s + "/";
+            java.util.ArrayList<String> all = new java.util.ArrayList<>();
+            for (String s : new String(b, 0, n, java.nio.charset.StandardCharsets.UTF_8).split("\\s+"))
+                if (s.startsWith("https://")) all.add(s.endsWith("/") ? s : s + "/");
+            if (all.isEmpty()) throw new IOException("No report inbox in this build");
+            bases = all.toArray(new String[0]);
         } catch (java.io.FileNotFoundException e) { throw new IOException("No report inbox in this build"); }
-        return base;
+        return bases;
     }
     private static final long BEAT_MS = 5 * 60 * 1000L;   // was 10 until 2026-12-04; the inbox's "open now" window follows it
     private static javax.net.ssl.SSLSocketFactory tls;
@@ -307,6 +310,11 @@ final class Reports {
             // is being closed has lost nothing. Not a crash to anyone.
             long ended = Prefs.get(app).getLong(Prefs.SESSION_ENDED, 0);
             if (exit.getProcessName() != null && exit.getProcessName().endsWith(":game") && time >= ended - 2000 && time <= ended + 15000) continue;
+            // "Not responding" while in the background with no window to answer for (the device asleep, another app
+            // in front): Android gives up on it, the player saw nothing go wrong, and the next start offered a crash
+            // report for it (a Thor, 2026-12-11: "bg anr ... Application does not have a focused window").
+            if (reason == ApplicationExitInfo.REASON_ANR && exit.getImportance() > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+                    && String.valueOf(exit.getDescription()).contains("bg anr")) continue;
             try {
                 JSONObject failure = new JSONObject().put("android_exit_reason", reason).put("importance", exit.getImportance());
                 if (exit.getPss() > 0) failure.put("process_pss_kib", exit.getPss());
@@ -337,14 +345,119 @@ final class Reports {
                         } catch (IOException ignored) {}
                     }
                 }
-                String id = record(game, game.equals("shell") ? "shell" : "game", exit.getStatus(), "unknown",
-                        reason == ApplicationExitInfo.REASON_ANR ? "not responding" : "crash", "none", "", failure);
-                // Android's own trace of it: the native tombstone or the ANR dump (kept beside the report).
-                try { PlayerReport.keepTrace(app, id, exit.getTraceInputStream()); } catch (IOException | RuntimeException ignored) {}
+                // The launcher's own Java: the classes and code lines CrashTrail kept as it fell over (no message
+                // text), when its file is from this crash. The first of our own lines is the report's location.
+                String shellAt = "";
+                if (reason == ApplicationExitInfo.REASON_CRASH && game.equals("shell")) {
+                    String trail = CrashTrail.read(app, time);
+                    if (trail != null) {
+                        failure.put("java", clean(trail.replace("\n", " | "), 1200));
+                        shellAt = CrashTrail.where(trail);
+                    }
+                }
+                // Android's own trace of it (native tombstone or ANR dump), read once: kept beside the report, and
+                // its signal and abort message go into the report itself.
+                byte[] trace = null;
+                try { trace = readCapped(exit.getTraceInputStream()); } catch (IOException | RuntimeException ignored) {}
+                traceFacts(trace, failure);
+                // Where it stopped, the renderer and the engine build: from the game's own log of that session.
+                String[] where = game.equals("shell") ? null : fromGameLog(game, time, failure);
+                String id = record(game, game.equals("shell") ? "shell" : "game", exit.getStatus(),
+                        where != null && !where[0].isEmpty() ? where[0] : !shellAt.isEmpty() ? shellAt : "unknown",
+                        reason == ApplicationExitInfo.REASON_ANR ? "not responding" : "crash",
+                        where != null && !where[1].isEmpty() ? where[1] : "none", where != null ? where[2] : "", failure);
+                if (trace != null) PlayerReport.keepTrace(app, id, new java.io.ByteArrayInputStream(trace));
             } catch (JSONException ignored) {}
         }
         if (latest > since) store.edit().putLong("lastExit", latest).apply();
     }
+
+    private static byte[] readCapped(java.io.InputStream in) throws IOException {
+        if (in == null) return null;
+        try (java.io.InputStream src = in) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16 << 10];
+            for (int n; (n = src.read(buf)) > 0 && out.size() < (512 << 10); ) out.write(buf, 0, n);
+            return out.size() == 0 ? null : out.toByteArray();
+        }
+    }
+
+    /**
+     * The signal, the thread and Android's abort message, picked out of the trace's readable text (a native tombstone
+     * is a protobuf, but these are plain strings inside it). Crash reports used to arrive with no hint of what failed.
+     */
+    static void traceFacts(byte[] trace, JSONObject failure) {
+        if (trace == null) return;
+        try {
+            java.util.List<String> runs = new java.util.ArrayList<>();
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i <= Math.min(trace.length, 64 << 10); i++) {
+                int c = i < trace.length ? trace[i] & 0xff : 0;
+                if (c >= 0x20 && c < 0x7f) { b.append((char) c); continue; }
+                if (b.length() >= 6) runs.add(b.toString());
+                b.setLength(0);
+            }
+            for (int i = 0; i < runs.size(); i++) {
+                String r = runs.get(i);
+                if (!failure.has("signal") && r.matches(".*\\bSIG[A-Z]{3,6}\\b.*")) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("SIG[A-Z]{3,6}").matcher(r);
+                    if (m.find()) failure.put("signal", m.group());
+                }
+                if (!failure.has("abort") && r.matches("(?i).*(scudo error|terminating|abort message|check failed|assert|bad_alloc|out of memory).*"))
+                    failure.put("abort", clean(r, 160));
+            }
+        } catch (JSONException | RuntimeException ignored) {}
+    }
+
+    /**
+     * {location, renderer, engine} for a game crash at this time, from the game's log of that session (the newest log
+     * written no later than a minute after the crash). The location is the last critical line (else the last error),
+     * the renderer the Vulkan device and driver, the engine the runtime pack it ran. The map it was on goes into the
+     * failure facts as "place", the last error in full as "last_error". Null when there is no such log.
+     */
+    private String[] fromGameLog(String game, long time, JSONObject failure) {
+        java.io.File base = Games.base(app);
+        java.io.File[] logs = base == null ? null : new java.io.File(new java.io.File(base, game), "logs")
+                .listFiles((d, n) -> n.startsWith(game + "_") && n.endsWith(".log"));
+        if (logs == null) return null;
+        java.io.File best = null;
+        for (java.io.File f : logs)
+            if (f.lastModified() <= time + 60000 && f.lastModified() >= time - 6 * 3600_000L
+                    && (best == null || f.lastModified() > best.lastModified())) best = f;
+        if (best == null) return null;
+        String head = new String(PlayerReport.head(best, 64 << 10), java.nio.charset.StandardCharsets.UTF_8);
+        byte[] t = PlayerReport.tail(best, 256 << 10);
+        String tail = t == null ? "" : new String(t, java.nio.charset.StandardCharsets.UTF_8);
+        // The player's name never leaves in a report field (the logs attached to a sent report are masked the same way).
+        String player = Prefs.cleanName(Prefs.get(app).getString(Prefs.PLAYER_NAME, ""));
+        if (player.length() >= 2) { head = head.replace(player, "<player>"); tail = tail.replace(player, "<player>"); }
+        String renderer = "", engine = "", critical = "", error = "", place = "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("Vulkan device '([^']+)'.*?driver version (0x[0-9a-fA-F]+)").matcher(head);
+        if (m.find()) renderer = m.group(1).replace("(TM) ", "") + " " + m.group(2);
+        m = java.util.regex.Pattern.compile("packs/runtime/([a-z0-9_-]+)/(\\d+)/").matcher(head);
+        if (m.find()) engine = m.group(1) + " " + m.group(2);
+        for (String line : tail.split("\n")) {
+            java.util.regex.Matcher l = LOG_LINE.matcher(line);
+            if (l.find()) {
+                String what = l.group(2) + ": " + l.group(3).trim();
+                if (l.group(1).equals("C")) critical = what;
+                else if (l.group(1).equals("E") && !what.contains("pixel_shader_not_found") && !what.contains("no mount covers")) error = what;
+            }
+            java.util.regex.Matcher p = PLACE.matcher(line);
+            if (p.find()) place = p.group(1);
+        }
+        try {
+            if (!place.isEmpty()) failure.put("place", clean(place, 80));
+            if (!error.isEmpty()) failure.put("last_error", clean(error, 160));
+            if (!critical.isEmpty()) failure.put("critical", clean(critical, 160));
+        } catch (JSONException ignored) {}
+        // No error before it (Android ended the process, or the game fell over without a word): at least the map.
+        String where = !critical.isEmpty() ? critical : !error.isEmpty() ? error : place.isEmpty() ? "" : "in " + place;
+        return new String[]{clean(where, 64), clean(renderer, 40), clean(engine, 40)};
+    }
+
+    private static final java.util.regex.Pattern LOG_LINE = java.util.regex.Pattern.compile("^\\S+ \\S+ ([CE]) (\\S+)\\s+t\\w+ (.*)$");
+    private static final java.util.regex.Pattern PLACE = java.util.regex.Pattern.compile("place \"([^\"]+)\"");
 
     private static String clean(String s, int max) {
         String c = s == null ? "" : s.replaceAll("[^\\x20-\\x7e]", " ").trim();
@@ -445,7 +558,7 @@ final class Reports {
                 sendPlayerReport(more, null);
                 //noinspection ResultOfMethodCallIgnored
                 PlayerReport.traceFile(app, crashId).delete();
-            } catch (JSONException | RuntimeException e) { Journal.note("crash attachments not made", String.valueOf(e)); }
+            } catch (JSONException | RuntimeException e) { Journal.note("crash attachments not made", e.getClass().getSimpleName()); }
         }, "crash-attachments").start();
     }
 
@@ -523,8 +636,19 @@ final class Reports {
 
     // ---- Transport ----
 
+    /** To the first inbox that answers as one. A report carries its own id, so one that arrives twice counts once. */
     private int post(String path, String body) throws IOException {
-        HttpURLConnection c = open(path);
+        IOException failed = null;
+        for (String base : bases()) try {
+            int status = postTo(base + path, body);
+            if (status != -1) return status;
+        } catch (IOException e) { failed = e; }
+        if (failed != null) throw failed;
+        return -1;
+    }
+
+    private int postTo(String address, String body) throws IOException {
+        HttpURLConnection c = open(address);
         try {
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             c.setRequestMethod("POST");
@@ -537,12 +661,14 @@ final class Reports {
         } finally { c.disconnect(); }
     }
 
-    private synchronized HttpURLConnection open(String path) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(base() + path).openConnection();
+    private synchronized HttpURLConnection open(String address) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
         if (tls == null) try (InputStream pem = app.getAssets().open("report-inbox.pem")) {
             java.security.KeyStore keys = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
             keys.load(null, null);
-            keys.setCertificateEntry("inbox", java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(pem));
+            int n = 0;   // one certificate per server, in one file
+            for (java.security.cert.Certificate one : java.security.cert.CertificateFactory.getInstance("X.509").generateCertificates(pem))
+                keys.setCertificateEntry("inbox" + n++, one);
             javax.net.ssl.TrustManagerFactory trust = javax.net.ssl.TrustManagerFactory.getInstance(
                     javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
             trust.init(keys);

@@ -1,0 +1,77 @@
+Subject: The stored pipeline list: nothing twice, and nothing cut off its end
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0273)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: two faults of the list file, both without a switch.
+ 1. Without pipeline libraries only the most important few stored pipelines are made at start. Every other one
+ a draw needed was added to the file again, at each start: 806 different ones came to 12,380 records on a
+ Mali tablet. The hashes of all records read are now kept, and a record is added only if it is not there yet.
+ 2. Records this device cannot use are skipped in memory, but the file was then cut to the number of records
+ kept, so as many were lost from its end, the newest ones. It is now cut only where a damaged record begins.
+ The file only grows, as the launcher's count of new records expects; long files are left as they are.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index 64b3b77..03cefcb 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -666,6 +666,8 @@ class VulkanPipelineCache {
+ 
+   void StorageWriteThread();
+   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
++  /** SDK 0274: the hashes of the descriptions the storage file holds, so none is added twice. */
++  std::unordered_set<u64> stored_pipeline_hashes_;
+ 
+   // The driver's own cache of compiled pipelines, kept in a file between runs so the stored
+   // pipelines are compiled once per driver, not at every start.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index fa0b3a2..de01a1c 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -410,6 +410,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   const auto startup_begin = std::chrono::steady_clock::now();
+ 
+   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
++  stored_pipeline_hashes_.clear();
++  // SDK 0274: the records the file keeps, those this device cannot use included.
++  size_t pipeline_storage_file_count = 0;
+   std::set<std::pair<u64, u64>> shader_translations_needed;
+   auto pipeline_storage_file_path =
+       shader_storage_shareable_root /
+@@ -466,6 +469,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+           pipeline_storage_read_count = i;
+           break;
+         }
++        stored_pipeline_hashes_.insert(pipeline_stored_description.description_hash);
++        ++pipeline_storage_file_count;
+         if (!IsPipelineSupported(pipeline_stored_description.description)) {
+           ++pipeline_storage_skipped_unsupported_count;
+           continue;
+@@ -940,8 +945,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   platform::ResetStorageFile(
+       storage_.pipeline_file, storage_.pipeline_file_path,
+       static_cast<u64>(sizeof(pipeline_storage_file_header) +
+-                       sizeof(PipelineStoredDescription) * pipeline_stored_descriptions.size()));
+-  if (pipeline_stored_descriptions.empty()) {
++                       sizeof(PipelineStoredDescription) * pipeline_storage_file_count));
++  if (!pipeline_storage_file_count) {
+     platform::ResetStorageFile(storage_.pipeline_file, storage_.pipeline_file_path, 0);
+     pipeline_storage_file_header.magic = pipeline_storage_magic;
+     pipeline_storage_file_header.magic_api = pipeline_storage_magic_api;
+@@ -2010,14 +2015,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
+     pipeline.second.is_placeholder.store(false, std::memory_order_release);
+   }
+ 
+-  if (storage_.pipeline_file.is_open()) {
++  // SDK 0274: only what the file does not hold yet.
++  const u64 stored_form_hash = stored_form.GetHash();
++  if (storage_.pipeline_file.is_open() && stored_pipeline_hashes_.insert(stored_form_hash).second) {
+     REX_ASSERT(storage_.write_thread != nullptr);
+     storage_.pipeline_file_flush_needed = true;
+     {
+       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
+       storage_.write_pipeline_queue.emplace_back();
+       PipelineStoredDescription& stored_description = storage_.write_pipeline_queue.back();
+-      stored_description.description_hash = stored_form.GetHash();
++      stored_description.description_hash = stored_form_hash;
+       stored_description.description = stored_form;
+     }
+     storage_.write_request_cond.notify_all();

@@ -1,0 +1,26 @@
+Subject: A vertex shader that exports translates where the vertex stage cannot write to memory
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0228)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: the variables an export stores to are made only when the stage can write to memory, but the
+ stores at an alloc instruction were made whenever the shader exports. On a device without
+ vertexPipelineStoresAndAtomics (ARM Mali) they took an unset id and the translator read through a
+ null pointer at the first start (Gears 3 on a Mali-G720, 2026-12-25). Needed by 0226, whose plain
+ vertex form of such a shader is the one that failed. Nothing changes where the feature exists.
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+index 9812407..935aa8c 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -1465,6 +1465,12 @@ void SPIRVShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction&
+ 
+ void SPIRVShaderTranslator::ProcessAllocInstruction(const ParsedAllocInstruction& instr,
+                                                     u8 export_em) {
++  // EN SDK 0229: the variables stored to below exist only where this stage can write to memory
++  // (IsMemoryExportUsed). Without vertexPipelineStoresAndAtomics a vertex shader that exports is
++  // also translated as a plain one, and these stores took an unset id (a null read).
++  if (!IsMemExportSupported()) {
++    return;
++  }
+   bool start_memexport =
+       instr.type == xenos::ucode::AllocType::kMemory && GetCurrentShader().GetMemExportEMWritten();
+   if (export_em || start_memexport) {

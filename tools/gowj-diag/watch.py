@@ -41,6 +41,9 @@ SEP = "=====EN====="
 def record(args):
     import adb_client as a
     import env
+    if args.launch:
+        import device_guard
+        device_guard.retired("watch.py --launch", "it starts, ends or sleeps the device without checking whose game is running")
     s = a.pick_device()
 
     def sh(c, t=60):
@@ -53,10 +56,8 @@ def record(args):
         return 100
 
     if battery() <= args.battery_floor:
-        # Owner's rule: at 10 % leave the device alone, asleep, so it can charge.
-        sh(STOP)
-        sh("input keyevent 223")
-        print("BATTERY LOW: game stopped, device put to sleep, nothing recorded")
+        # This only watches: the game may be the owner's, so it is not ended here.
+        print("BATTERY LOW: nothing recorded; the game and the device were left as they are")
         return 3
     if args.launch:
         sh("input keyevent 224")
@@ -113,9 +114,7 @@ def record(args):
                     batt = battery()
                     print(f"t={now:6.0f} s  frames so far {len(seen)}  gpu {busy:3.0f}%  {temp:.0f} C  battery {batt}%", flush=True)
                     if batt <= args.battery_floor:
-                        sh(STOP)
-                        sh("input keyevent 223")
-                        print("BATTERY LOW: game stopped, device put to sleep")
+                        print("BATTERY LOW: recording stopped; the game and the device were left as they are")
                         break
                 f.write(f"S,{now:.1f},{busy:.0f},{clock:.0f},{stored},{temp:.0f},{batt}\n")
                 f.flush()

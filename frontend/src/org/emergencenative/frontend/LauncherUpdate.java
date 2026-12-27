@@ -38,7 +38,7 @@ final class LauncherUpdate {
                 ready = ix.launcherCode;
                 Journal.note("launcher update", ix.launcherVersion + " downloaded in the background" + (SelfUpdate.silent(app) ? ", installs when the launcher is put away" : ", asks once"));
                 a.runOnUiThread(a::maybePromptUpdate);
-            } else Journal.note("launcher update", "background download failed: " + err);
+            } else Journal.note("launcher update", "background download failed");
         }, "launcher-update").start();
     }
 
@@ -55,7 +55,7 @@ final class LauncherUpdate {
         final int code = ix.launcherCode;
         new Thread(() -> {
             String err = SelfUpdate.install(app, version, code);
-            if (err != null) { installing = false; Journal.note("launcher update", "quiet install failed: " + err); }
+            if (err != null) { installing = false; Journal.note("launcher update", "quiet install failed"); }
         }, "launcher-install").start();
     }
 

@@ -28,6 +28,8 @@ import env as project_env
 R = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(R / "tools"))
 import adb_client as a  # noqa: E402
+import device_guard
+device_guard.retired("gowj_night_thor.py", "it leaves en_args.txt on the device for the whole run; it replaces or deletes the save folder; it starts, ends or sleeps the device without checking whose game is running")
 
 AREAS = {"outdoor": ((2, 4), 90), "indoor": ((3, 4), 90), "cutscene": ((1, 1), 90), "fight": ((4, 6), 90),
          "roomover": ((2, 2), 240)}

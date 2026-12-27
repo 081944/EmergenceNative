@@ -498,6 +498,7 @@ pressing LB and roaming (walking while turning) as the owner asked.
   by-object sample count; only a count of zero becomes one sample, so the object is drawn and a flare
   behind a wall stays as good as dark (the rule of SDK 0033). Checked by eye in one place: a wall
   lamp that ends up behind Marcus's head is not drawn through him.
+  **Wrong for lights, see "Lights through objects, 25 December" at the end.**
 - Only when the mean frame time stays above 37 ms (27 fps) for 1.5 s are objects hidden again, and
   then carefully (a result older than 120 ms, or an object visible within the last second, does not
   hide); always-visible is tried again after 6 s, doubling up to 48 s when it does not hold. Never
@@ -538,6 +539,7 @@ texture streaming does, which this does not touch. The owner's eyes decide wheth
   at 1 s, for a quarter of never-hide's extra work). Gears 3's default from the next set.
 - A rule that says "do not hide" must answer one sample when the earlier result was zero, never a
   made-up large count: flares and coronas take their brightness from the count.
+  **For lights one sample is wrong too: see "Lights through objects, 25 December" at the end.**
 - Test by roaming (walk while turning; in Gears 3 `EN_SWEEP_TURN=1`). Standing still shows nothing.
 
 **SDK 0093, `gpu.vulkan.early_shaders_pair_forms` (default on):** with early shaders and a
@@ -608,3 +610,24 @@ had never been on in their packs.
   130 to 330 MB per game before compression; size to be measured on the device, then the owner decides.
 - From Gears 2, for later: one ~200 ms frame at the title's first 3D frame and at a level's first
   frame, no pipeline made in it (561 draws in 185 ms): first-use cost in the draw path.
+
+## Lights through objects, 25 December (Gears 3)
+
+**Fault.** Act III chapter 1: headlights glow through the truck after a cut, and a flare fades in late. Caused by
+`EN_GOW3_OCCLUSION_PRIMS=auto` (3 December), not by the GPU driver. A primitive that is always "visible" is tested
+rarely, and in a frame without a test the game sets its share (+16 of the history) to the engine's maximum. Lens
+flares take their brightness from that share, so one sample for a hidden light does not keep it dark.
+
+**Fix (7d71de5).** `sub_823F5340` is the only reader of the share, so whatever it is asked for is a light. Lights get
+their last real result, zero included; everything else is as before. Off: `EN_GOW3_OCCLUSION_LIGHTS=0`. An unknown
+answer stays at 1000 samples (`EN_GOW3_OCCLUSION_UNKNOWN`). Accepted: a light hidden in the old shot can be dark for
+about one frame after a cut.
+
+| PC, same presses | Released settings | With the fix |
+|---|---|---|
+| Light through the truck after the cut | about 10 frames | 2 frames |
+| Wrong "hidden", Act III chapter 1 play | 73 of 247,826 | 67 of 232,488 |
+| Wrong "hidden", Horde on Aftermath, moving | 7 of 74,556 | 10 of 89,351 |
+
+Horde also: the sun behind a building and the command post hologram look the same in both. With a post placed only the
+fix was run. Not yet run on a device.

@@ -125,6 +125,9 @@ def main():
     action = sys.argv[1] if len(sys.argv) > 1 else ""
     if action not in ("status", "push-data", "push-download", "start", "end", "sh", "shot", "keys"):
         raise SystemExit(__doc__)
+    if action in ("start", "end", "keys"):
+        import device_guard
+        device_guard.retired("gowj_thor.py " + action, "it starts, ends or sleeps the device without checking whose game is running")
     serial = adb.pick_device()
     if action == "status":
         status(serial)

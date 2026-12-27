@@ -31,6 +31,11 @@ own checkpoint is copied aside first and put back at the end.
 
 Results: captures/gow1-thor-sweep-<time>/ on the bulk drive (pictures and summary.txt).
 """
+# RETIRED 2026-12-25 (director's rule after a player's session was lost on a handheld). It writes over the player's own checkpoint, ends whatever game is running, and at the end puts the
+# old checkpoint back over anything played in between; en_args.txt stays in place for the whole run.
+# Do not switch it back on: a new sweep has to follow the guards of tools/gow1_thor.py and never touch a save.
+raise SystemExit("thor_sweep.py is retired and does nothing: it is not safe for a handheld its owner plays on. See the top of the file.")
+
 import argparse
 import re
 import statistics

@@ -1,0 +1,59 @@
+Subject: Mali defaults: no narrow vertex waits, the driver cache saved once a minute in play
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0297)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: EN_VERTEX_WAITS=narrow hangs the GPU of a Mali-G720 (r44p1) in Gears 2's hospital. With it off twelve cool
+ runs over four games had no hang. It stays as a switch. EN_SAVE_CACHE=1 (0276) saved only at a map load and on going to
+ the background, so what a long stretch of play made was lost with a crash. Now also once a minute when there is
+ something new, on the creation thread, which also looks when no further pipeline comes.
+ gpu.vulkan.driver_cache_save_seconds, when set, keeps its own time. Not run yet.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index b3f0b4b..6d353b3 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -6095,8 +6095,12 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+         }
+         // gpu.vulkan.driver_cache_save_seconds: with nothing to create, thread 0 writes the
+         // driver's pipeline cache when pipelines were made since the last time.
+-        static const i32 save_seconds =
+-            command_processor_.GetVulkanSettings().driver_cache_save_seconds.Get();
++        // SDK 0298: with EN_SAVE_CACHE=1 and no time set, once a minute.
++        static const i32 save_seconds = [this] {
++          const i32 set = command_processor_.GetVulkanSettings().driver_cache_save_seconds.Get();
++          const char* const save = std::getenv("EN_SAVE_CACHE");
++          return set > 0 ? set : save && save[0] == '1' ? 60 : 0;
++        }();
+         if (thread_index == 0 && save_seconds > 0 && !startup_loading_ &&
+             driver_pipeline_cache_new_.load(std::memory_order_relaxed) != 0 &&
+             std::chrono::steady_clock::now() - driver_pipeline_cache_saved_at_ >=
+@@ -6106,7 +6110,13 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+           continue;
+         }
+         if (bake_queue_.empty()) {
+-          creation_request_cond_.wait(lock);
++          if (thread_index == 0 && save_seconds > 0 &&
++              driver_pipeline_cache_new_.load(std::memory_order_relaxed) != 0) {
++            // SDK 0298: also when no further pipeline comes, or the last ones stay unsaved.
++            creation_request_cond_.wait_for(lock, std::chrono::seconds(5));
++          } else {
++            creation_request_cond_.wait(lock);
++          }
+         } else {
+           // Held back by BakeThreadLimit: look again shortly.
+           creation_request_cond_.wait_for(lock, std::chrono::milliseconds(50));
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 2c6130d..3248d33 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -377,8 +377,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+         {"EN_EXPORT_IN_COMPUTE", "1", false}, {"EN_INDEX_SWAP", "1", false},
+         {"EN_START_SHADERS", "1", false},     {"EN_2X_DEPTH_SLOPE", "50", false},
+         {"EN_SHMEM_BARRIER", "1", false},     {"EN_ARM_DRIVER_CHECK", "1", true},
+-        {"EN_FAST_PIXELS", "75", true},       {"EN_VERTEX_WAITS", "narrow", true},
+-        {"EN_PRELOAD_HOLD", "open", true},    {"EN_SAVE_CACHE", "1", true}};
++        // Not EN_VERTEX_WAITS=narrow (SDK 0298): with it the GPU hangs in Gears 2's hospital.
++        {"EN_FAST_PIXELS", "75", true},       {"EN_PRELOAD_HOLD", "open", true},
++        {"EN_SAVE_CACHE", "1", true}};
+     std::string en_line;
+     for (const EnDefault& d : kDefaults) {
+       if (d.own_driver_only && !own_driver) {

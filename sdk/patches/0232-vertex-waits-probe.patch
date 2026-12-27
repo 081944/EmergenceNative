@@ -1,0 +1,48 @@
+Subject: EN_VERTEX_WAITS=probe: how much could the vertex stage gain by waiting less
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0231)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: a measurement, never for play. After a resolve, an upload or an exported stream our barriers
+ make the vertex stages wait as well, and the resolve before them waits for pixel work, so on a
+ tile-based GPU no pass's vertex work can run beside an earlier pass's pixel work. With the probe no
+ barrier makes the vertex stages wait; draws may then read data that is not there yet and the picture
+ may be wrong. The GPU time against a plain run is the most that narrower waits could gain. Nothing
+ changes when it is unset.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 68a9fdb..a454778 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4660,6 +4660,33 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
+   }  // GOW1 RPDIAG
+   g_en_rp.reason = pending_barriers_buffer_memory_barriers_.empty() ? 2 : (pending_barriers_image_memory_barriers_.empty() ? 3 : 4);  // GOW1 RPDIAG
+   EndRenderPass();
++  // EN SDK 0232, EN_VERTEX_WAITS=probe (a measurement, never for play): no barrier makes the vertex
++  // stages wait. On a tile-based GPU the next pass's vertex work may then run beside the earlier
++  // passes' pixel work; the GPU time against a plain run is the most that narrower waits could
++  // gain. Draws may read data that is not there yet, so the picture may be wrong.
++  static const bool en_vertex_waits_probe = [] {
++    const char* v = std::getenv("EN_VERTEX_WAITS");
++    const bool on = v && !std::strcmp(v, "probe");
++    if (on) REXGPU_INFO("EN vertex waits: probe, the vertex stages wait for nothing");
++    return on;
++  }();
++  if (en_vertex_waits_probe) {
++    constexpr VkPipelineStageFlags kVertexStages =
++        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
++        VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT |
++        VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT;
++    for (PendingBarrier& barrier : pending_barriers_) {
++      if (barrier.dst_stage_mask & kVertexStages) {
++        barrier.dst_stage_mask &= ~kVertexStages;
++        if (!barrier.dst_stage_mask) {
++          barrier.dst_stage_mask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++        }
++      }
++    }
++    for (VkBufferMemoryBarrier& barrier : pending_barriers_buffer_memory_barriers_) {
++      barrier.dstAccessMask &= ~VkAccessFlags(VK_ACCESS_INDEX_READ_BIT);
++    }
++  }
+   for (auto it = pending_barriers_.cbegin(); it != pending_barriers_.cend(); ++it) {
+     auto it_next = std::next(it);
+     bool is_last = it_next == pending_barriers_.cend();

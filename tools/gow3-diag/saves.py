@@ -55,6 +55,8 @@ def as_tar(source):
 
 
 def push(serial, name):
+    import device_guard
+    device_guard.retired("saves.py push", "it replaces or deletes the save folder, and ends any running game")
     source = STORE / f"{name}.tar"
     if not source.is_file():
         source = Path(name)

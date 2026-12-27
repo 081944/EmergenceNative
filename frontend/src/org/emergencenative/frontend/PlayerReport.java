@@ -68,12 +68,15 @@ final class PlayerReport {
 
         // The kinds, the note and what is sent scroll between the heading and the buttons, so Send stays on a short
         // phone screen (a player's could not reach it, 2026-12-07) and above the keyboard.
-        final int reserved = Ui.dp(250);
+        // How much the rest of the panel takes is measured, not guessed: a guess of 250 dp left the list about a line
+        // short on the Thor's lower screen, and the note of what is sent was cut mid-sentence above the buttons
+        // (2026-12-24). The heading above has been measured by the time this is asked; the buttons below have been
+        // from the second pass on (before that, their usual height).
         android.widget.ScrollView scroll = new android.widget.ScrollView(a.ui) {
             @Override protected void onMeasure(int w, int h) {
                 android.graphics.Rect seen = new android.graphics.Rect();
                 getWindowVisibleDisplayFrame(seen);
-                int cap = Math.max(Ui.dp(110), seen.height() - reserved);
+                int cap = Math.max(Ui.dp(110), seen.height() - Screens.around(p, this, Ui.dp(250)));
                 if (View.MeasureSpec.getMode(h) != View.MeasureSpec.UNSPECIFIED) cap = Math.min(cap, View.MeasureSpec.getSize(h));
                 super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST));
             }
@@ -83,7 +86,10 @@ final class PlayerReport {
         scroll.setFadingEdgeLength(Ui.dp(24));
         final LinearLayout form = Kit.column(a.ui);
         form.setClipChildren(false);
-        final boolean shortScreen = a.getResources().getConfiguration().screenHeightDp < 420;
+        // Anything under about 520 dp tall (a phone on its side, the Thor's lower screen) gets the lower chips and the
+        // tighter gaps, so the whole form, the note of what is sent included, is in view without scrolling.
+        final boolean shortScreen = a.getResources().getConfiguration().screenHeightDp < 420
+                || a.ui.getResources().getDisplayMetrics().heightPixels < Ui.dp(520);
 
         // What kind: one press, shown lit. Two rows of three, so it fits the short lower screen.
         final View[] chips = new View[KINDS.length];
@@ -127,10 +133,10 @@ final class PlayerReport {
         box.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         box.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(NOTE_MAX)});
-        Kit.add(form, box, -1, -2, 12);
+        Kit.add(form, box, -1, -2, shortScreen ? 10 : 12);
 
         TextView what = Ui.text(a.ui, T.t("Sent with your note: this device's details, Emergence Native's settings, sound and graphics details, and the game's recent logs. No saves, no game files, no account; your player name is taken out of the logs."), 12.5f, Ui.MUTED);
-        Kit.add(form, what, -1, -2, 10);
+        Kit.add(form, what, -1, -2, shortScreen ? 8 : 10);
         scroll.addView(form, new android.widget.FrameLayout.LayoutParams(-1, -2));
         Kit.add(p, Screens.clipped(a, scroll), -1, -2, 14);
 
@@ -147,7 +153,7 @@ final class PlayerReport {
             new Thread(() -> {
                 String body;
                 try { body = build(app, a.reports, g == null ? "shell" : g.id, kind[0], note, null, null).toString(); }
-                catch (Exception e) { body = null; Journal.note("report not made", String.valueOf(e)); }
+                catch (Exception e) { body = null; Journal.note("report not made", e.getClass().getSimpleName()); }
                 final String made = body;
                 if (made == null) { a.runOnUiThread(() -> Toast.makeText(a, T.t("The report could not be made."), Toast.LENGTH_LONG).show()); return; }
                 a.reports.sendPlayerReport(made, ok -> a.runOnUiThread(() -> {
@@ -256,7 +262,23 @@ final class PlayerReport {
         ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
         if (am != null) am.getMemoryInfo(mem);
         Device.Info d = Device.info(c);
-        return new JSONObject().put("maker", Reports.sayable(Build.MANUFACTURER)).put("model", Reports.sayable(Build.MODEL))
+        JSONObject out = new JSONObject();
+        // Every controller Android sees: a built-in pad the game ignored ("not recognizing my controller", a Konkr
+        // Pocket FIT, 2026-12-14) showed only "two controllers connected" in the game log, with no names to go on.
+        int pads = 0;
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice in = android.view.InputDevice.getDevice(id);
+            if (in == null || pads >= 6) continue;
+            int s = in.getSources();
+            boolean pad = (s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD;
+            boolean stick = (s & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK;
+            boolean dpad = (s & android.view.InputDevice.SOURCE_DPAD) == android.view.InputDevice.SOURCE_DPAD;
+            if (!pad && !stick && !dpad) continue;
+            out.put("pad" + pads++, clip(in.getName(), 60) + String.format(Locale.ROOT, " %04x:%04x", in.getVendorId(), in.getProductId())
+                    + (in.isExternal() ? " external" : " built-in") + (pad ? " gamepad" : "") + (stick ? " joystick" : "")
+                    + (dpad ? " dpad" : "") + (in.isVirtual() ? " virtual" : "") + " src 0x" + Integer.toHexString(s));
+        }
+        return out.put("maker", Reports.sayable(Build.MANUFACTURER)).put("model", Reports.sayable(Build.MODEL))
                 .put("product", Reports.sayable(Build.PRODUCT)).put("soc", Reports.sayable(d.soc)).put("gpu", Reports.sayable(d.gpu))
                 .put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "")
                 .put("android", Build.VERSION.SDK_INT).put("android_release", clip(Build.VERSION.RELEASE, 16))
@@ -264,7 +286,7 @@ final class PlayerReport {
                 .put("ram_mib", mem.totalMem >> 20).put("ram_free_mib", mem.availMem >> 20).put("low_memory", mem.lowMemory)
                 .put("memory_class_mib", am == null ? 0 : am.getLargeMemoryClass())
                 .put("device_type", reports.deviceType()).put("displays", reports.displays())
-                .put("driver", Drivers.sign(c)).put("driver_name", Drivers.CUSTOM.equals(Drivers.sign(c)) ? Drivers.customName(c) : "")
+                .put("driver", Drivers.sign(c)).put("driver_name", Drivers.CUSTOM.equals(Drivers.effective(c)) ? Drivers.customName(c) : "")   // the name also when the sign is "hollow"
                 .put("language", T.tag).put("locale", Locale.getDefault().toLanguageTag())
                 .put("uptime_min", android.os.SystemClock.elapsedRealtime() / 60000)
                 .put("app_version_code", versionCode(c)).put("online", Net.online(c));
@@ -414,6 +436,16 @@ final class PlayerReport {
             if (from > 0) for (int i = 0; i < b.length && i < 4096; i++) if (b[i] == '\n') return Arrays.copyOfRange(b, i + 1, b.length);
             return b;
         } catch (IOException e) { return null; }
+    }
+
+    /** The first {@code max} bytes of a file, or an empty array. */
+    static byte[] head(File f, int max) {
+        if (f == null || !f.isFile()) return new byte[0];
+        try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
+            byte[] b = new byte[(int) Math.min(max, r.length())];
+            r.readFully(b);
+            return b;
+        } catch (IOException e) { return new byte[0]; }
     }
 
     /** This app's own Android log (both processes: the launcher and the game). Apps can read only their own lines. */

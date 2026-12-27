@@ -1,0 +1,131 @@
+Subject: EN_SHADING_RATE=2x1 or 2x2: coarser pixel shading for the surfaces of the scene
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0234)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: on the Mali-G720 a heavy outdoor frame of Gears 3 takes about 38 ms, and about 20 when its
+ draws are cut to one pixel, so pixel shading is about half of it; vertex work is a small part. With
+ the switch one pixel shader run covers 2x1 or 2x2 pixels on depth tested, single sample surfaces
+ that write colour and discard nothing. Edges, menus, the HUD and full-screen passes are unchanged.
+ VK_KHR_fragment_shading_rate is asked for only when the switch is set. Surfaces get softer.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+index 6922031..63a17b0 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -219,6 +219,10 @@ class VulkanDevice : public rex::NonCopyable {
+     VkSampleCountFlags sampleLocationSampleCounts = 0;
+     f32 sampleLocationCoordinateRange[2] = {};
+     u32 sampleLocationSubPixelBits = 0;
++
++    // VK_KHR_fragment_shading_rate, asked for only with EN_SHADING_RATE (SDK 0235)
++
++    bool pipelineFragmentShadingRate = false;
+   };
+ 
+   /**
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index c843221..dc38661 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -460,6 +460,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+   bool ext_1_3_EXT_shader_demote_to_helper_invocation = false;
+   bool ext_1_3_KHR_dynamic_rendering = false;
+   bool ext_EXT_non_seamless_cube_map = false;
++  bool ext_KHR_fragment_shading_rate = false;
+   if (with_gpu_emulation) {
+     REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_sampler_mirror_clamp_to_edge, 1, 2)
+     // Required by VK_KHR_sampler_ycbcr_conversion.
+@@ -483,6 +484,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+       REX_VK_STRUCT_EXTENSION(EXT_graphics_pipeline_library)
+       // The console's 2x MSAA sample positions (gpu.vulkan.xenos_2x_sample_locations).
+       REX_VK_STRUCT_EXTENSION(EXT_sample_locations)
++      // SDK 0235, see EnShadingRate in pipeline_cache.cpp. Its own requirement is core in 1.2.
++      if (const char* const en_rate = std::getenv("EN_SHADING_RATE");
++          en_rate && en_rate[0] == '2' && properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
++        REX_VK_LOCAL_EXTENSION(KHR_fragment_shading_rate)
++      }
+     }
+     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
+       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)
+@@ -597,6 +603,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+   auto properties_ext_graphics_pipeline_library =
+       objects::BuildStructure<VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT>(
+           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT);
++  VulkanFeatures<VkPhysicalDeviceFragmentShadingRateFeaturesKHR,
++                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR>
++      features_khr_fragment_shading_rate;
+   auto properties_ext_sample_locations =
+       objects::BuildStructure<VkPhysicalDeviceSampleLocationsPropertiesEXT>(
+           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT);
+@@ -651,6 +660,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+       properties_ext_graphics_pipeline_library.pNext = properties_2.pNext;
+       properties_2.pNext = &properties_ext_graphics_pipeline_library;
+     }
++    if (ext_KHR_fragment_shading_rate) {
++      features_khr_fragment_shading_rate.Link(supported_features_2, device_create_info);
++    }
+     if (device->extensions_.ext_EXT_sample_locations) {
+       properties_ext_sample_locations.pNext = properties_2.pNext;
+       properties_2.pNext = &properties_ext_sample_locations;
+@@ -1004,6 +1016,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     REX_VK_PROPERTY_2(properties_ext_custom_border_color, maxCustomBorderColorSamplers)
+   }
+ 
++  if (ext_KHR_fragment_shading_rate) {
++    REX_VK_FEATURE_2(features_khr_fragment_shading_rate, pipelineFragmentShadingRate)
++  }
++
+   if (device->extensions_.ext_EXT_robustness2) {
+     if (with_gpu_emulation) {
+       REX_VK_FEATURE_2(features_ext_robustness2, nullDescriptor)
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 2c8a7de..9c578a0 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -4241,6 +4241,47 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+   VkGraphicsPipelineCreateInfo pipeline_create_info;
+   pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+   pipeline_create_info.pNext = use_dynamic_rendering ? &pipeline_rendering_create_info : nullptr;
++  // SDK 0235, EN_SHADING_RATE=2x1 or 2x2 (default off): one pixel shader run for a block of that
++  // size, for surfaces of the 3D scene only: depth tested, writing colour, single sample, without
++  // discarded pixels. Edges stay as sharp as before; full-screen passes, menus and the HUD have no
++  // depth test and are left alone. Fixed in the pipeline, not set at draw time (ARM r44 was
++  // reported black with the draw-time form). Not combined with linked pipeline parts: those are
++  // kept by shader and do not know the rate.
++  static const VkExtent2D en_shading_rate = [&] {
++    const char* const v = std::getenv("EN_SHADING_RATE");
++    VkExtent2D rate = {1, 1};
++    if (v && *v) {
++      if (use_dynamic_rendering) {
++        REXGPU_INFO("EN shading rate: off, not combined with dynamic rendering");
++      } else if (!vulkan_device->GetProperties().pipelineFragmentShadingRate) {
++        REXGPU_INFO("EN shading rate: off, not supported here or not 2x1 or 2x2");
++      } else {
++        rate = {2, std::strcmp(v, "2x2") ? 1u : 2u};
++        REXGPU_INFO("EN shading rate: {}x{} for the surfaces of the scene", rate.width, rate.height);
++      }
++    }
++    return rate;
++  }();
++  VkPipelineFragmentShadingRateStateCreateInfoKHR en_rate_state = {};
++  if (en_shading_rate.width > 1 && creation_arguments.pixel_shader && !creating_placeholder &&
++      depth_stencil_state.depthTestEnable &&
++      depth_stencil_state.depthCompareOp != VK_COMPARE_OP_ALWAYS &&
++      multisample_state.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT &&
++      !creation_arguments.pixel_shader->GetShader().DoesKillPixels() &&
++      std::any_of(std::begin(color_blend_attachments), std::end(color_blend_attachments),
++                  [](const VkPipelineColorBlendAttachmentState& a) { return a.colorWriteMask != 0; })) {
++    en_rate_state.sType =
++        VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR;
++    en_rate_state.pNext = pipeline_create_info.pNext;
++    en_rate_state.fragmentSize = en_shading_rate;
++    en_rate_state.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
++    en_rate_state.combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
++    pipeline_create_info.pNext = &en_rate_state;
++    static std::atomic<u32> en_rate_pipelines{0};
++    if (const u32 n = en_rate_pipelines.fetch_add(1) + 1; n == 1 || n % 200 == 0) {
++      REXGPU_INFO("EN shading rate: {} pipelines made with it", n);
++    }
++  }
+   pipeline_create_info.flags = 0;
+   pipeline_create_info.stageCount = shader_stage_count;
+   pipeline_create_info.pStages = shader_stages.data();

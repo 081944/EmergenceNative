@@ -1,0 +1,107 @@
+Subject: EN_LATE_BLANKS=1: a frame that misses 33 ms waits for the next 8 ms step, not for 50 ms
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0301)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: Gears 2 shows a frame at a vertical blank, 60 a second, so one of 36 ms is held until 50. Its hospital on
+ a Mali-G720 with gpu.xenos.fps_cap=60 (120 blanks): heavy windows with a median of 41 to 42 ms instead of 48 to 50,
+ 1 to 3 fps more, but light ones run up to 38 fps and heat the device. With the switch the blanks stay at 60 a
+ second, and only after two without a frame do the next (at most six) come at 120, until the frame is shown.
+ Off by default, and not with gpu.xenos.fps_cap. Not run yet.
+diff --git a/src/gpu/xenos/vblank_pacing.h b/src/gpu/xenos/vblank_pacing.h
+index e2fa250..6738667 100644
+--- a/src/gpu/xenos/vblank_pacing.h
++++ b/src/gpu/xenos/vblank_pacing.h
+@@ -11,10 +11,15 @@
+ 
+ #pragma once
+ 
++#include <atomic>
++
+ #include <rex/types.h>
+ 
+ namespace rex::gpu {
+ 
++/** SDK 0302, EN_LATE_BLANKS=1: frames the title has asked to show, counted by the command thread. */
++inline std::atomic<u32> g_en_frames_shown{0};
++
+ /** Most vertical blanks one pass delivers before the missed ones are skipped. */
+ inline constexpr u32 kMaxVblankCatchUp = 4;
+ 
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+index a441a61..af2a52d 100644
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -220,6 +220,53 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+     const f64 nanoseconds_per_tick = 1e9 / static_cast<f64>(guest_tick_frequency);
+     constexpr std::chrono::milliseconds kLongestSleep{50};
+     u64 last_frame_time = Clock::QueryGuestTickCount();
++    // SDK 0302, EN_LATE_BLANKS=1, only without a frame cap. A 30 fps title shows a frame at the second blank
++    // after the last one, so a frame of 36 ms waits until 50. When two blanks have passed without a
++    // frame, the next ones come twice as fast until it is shown (at most six, a load is not a late
++    // frame). The normal spacing goes on from the blank that showed it, so no frame comes sooner than before.
++    const char* const en_late_value = std::getenv("EN_LATE_BLANKS");
++    const bool en_late = en_late_value && en_late_value[0] == '1' && blank_cap <= 0 && IsVSyncEnabled();
++    if (en_late) {
++      REXGPU_INFO("EN late blanks: on, {:.1f} ms for a late frame",
++                  static_cast<f64>(vsync_interval_ticks) * nanoseconds_per_tick / 2e6);
++    }
++    constexpr u32 kOnTime = 2, kFast = 6;
++    u32 en_shown = g_en_frames_shown.load(std::memory_order_acquire);
++    u32 en_blanks = 0;  // since the last frame shown
++    u32 en_late_frames = 0, en_fast_blanks = 0;
++    u64 en_logged = last_frame_time;
++    while (en_late && vsync_worker_running_) {
++      const u64 now = Clock::QueryGuestTickCount();
++      if (const u32 shown = g_en_frames_shown.load(std::memory_order_acquire); shown != en_shown) {
++        en_late_frames += en_blanks > kOnTime && en_blanks <= kOnTime + kFast;
++        en_shown = shown;
++        en_blanks = 0;
++      }
++      const bool fast = en_blanks >= kOnTime && en_blanks < kOnTime + kFast;
++      const u64 interval = fast ? std::max<u64>(1, vsync_interval_ticks / 2) : vsync_interval_ticks;
++      if (now - last_frame_time >= interval) {
++        // Far behind (the process was stopped): start again from now, as DeliverVblanks does.
++        last_frame_time = now - last_frame_time > interval * kMaxVblankCatchUp ? now
++                                                                               : last_frame_time + interval;
++        MarkVblank();
++        ++en_blanks;
++        en_fast_blanks += fast;
++        if (now - en_logged >= guest_tick_frequency * 5) {
++          if (en_fast_blanks) {
++            REXGPU_INFO("EN late blanks 5 s: {} frames shown late, {} extra steps", en_late_frames,
++                        en_fast_blanks);
++          }
++          en_late_frames = en_fast_blanks = 0;
++          en_logged = now;
++        }
++        continue;
++      }
++      // From the second blank on a frame can be shown at any moment, and moves the next blank.
++      rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
++          std::chrono::nanoseconds(static_cast<i64>(
++              static_cast<f64>(last_frame_time + interval - now) * nanoseconds_per_tick)),
++          fast ? std::chrono::milliseconds(1) : kLongestSleep));
++    }
+     while (vsync_worker_running_) {
+       u64 interval_ticks = IsVSyncEnabled() ? vsync_interval_ticks : no_vsync_interval_ticks;
+       DeliverVblanks(
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 09418d9..d3187b5 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -47,6 +47,7 @@
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+ #include <rex/title.h>
+ #include <rex/xenos/register.h>
++#include "gpu/xenos/vblank_pacing.h"
+ #include "gpu/xenos/vulkan/command_processor.h"
+ #include "gpu/xenos/physical_memory.h"
+ #include "gpu/xenos/vulkan/pipeline_cache.h"
+@@ -3804,6 +3805,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+                                        u32 frontbuffer_height) {
+   REX_PROFILE_SCOPE("gpu");
+   rex::perf::NoteFramePresented();
++  g_en_frames_shown.fetch_add(1, std::memory_order_release);  // SDK 0302
+   rex::perf::EventTimer swap_timer(rex::perf::GetFrameEvents().swap_us,
+                                    rex::perf::GetFrameEvents().swaps);
+   vertex_buffers_in_sync_[0] = 0;

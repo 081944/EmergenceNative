@@ -30,7 +30,9 @@ final class Graphics {
      * High. The class below (Adreno 7xx under 730): Medium. Older or smaller chips: Low.
      */
     static String recommended(Context c) {
-        int adreno = Device.info(c).adreno;
+        Device.Info i = Device.info(c);
+        if (i.mali > 0) return LOW;   // measured on a G720 (2026-12-25): just under 30 frames per second outdoors, on Low
+        int adreno = i.adreno;
         if (adreno == 0 || adreno >= 730) return HIGH;
         if (adreno >= 700) return MEDIUM;
         return LOW;

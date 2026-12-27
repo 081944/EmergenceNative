@@ -1,0 +1,118 @@
+Subject: EN_ARM_DRIVER_CHECK: stay away from what a release of ARM's Mali driver gets wrong
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 and 0226)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source; the list of faults is from the
+ notes of xendroid-mali (docs/MALI_SPEED.md).
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: ARM's driver has known faults by release, and each needed a setting of its own. Off when unset.
+ With 1, on ARM's own driver only: before r52 classic render passes instead of dynamic rendering;
+ before r45, and in r46 to r50 on chips up to the G78, the state in the pipeline instead of set at
+ draw time; before r45 no direct resolves (EN_DIRECT_RESOLVE and direct_host_resolve); always
+ rectangles made in the vertex shader. A version that cannot be read counts as the oldest. "r44p1"
+ acts as if any device had that release, to try the same choices on a PC. Logs one line.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 8de09a3..76c349f 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -1018,6 +1018,51 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     }
+   }
+ 
++  // SDK 0227, EN_ARM_DRIVER_CHECK (unset: nothing changes). 1: on ARM's own Mali driver, stay away
++  // from what its release gets wrong. "r44p1": act as if any device had that release of it.
++  if (const char* const en_arm_check = std::getenv("EN_ARM_DRIVER_CHECK");
++      en_arm_check && *en_arm_check && std::strcmp(en_arm_check, "0") && with_gpu_emulation) {
++    const bool pretended = en_arm_check[0] == 'r';
++    if (pretended || device->properties_.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) {
++      const char* const info =
++          pretended ? en_arm_check : properties_1_2_khr_driver_properties.driverInfo;
++      // "v1.r44p1-01eac0.<hash>"; a text not understood counts as the oldest release.
++      unsigned long release = 0, patch = 0;
++      if (const char* const text = std::strchr(info, 'r')) {
++        char* after = nullptr;
++        const unsigned long number = std::strtoul(text + 1, &after, 10);
++        if (after != text + 1 && *after == 'p') {
++          release = number;
++          patch = std::strtoul(after + 1, nullptr, 10);
++        }
++      }
++      auto& en_properties = device->properties_;
++      if (release < 52) {
++        // Dynamic rendering reuses stale state (ARM erratum 3786926).
++        en_properties.dynamicRendering = false;
++      }
++      // The top digit of ARM's device ID is the architecture; 10 and up is G310, G510, G710 on.
++      const bool older_chip = (device->properties_.deviceID >> 28) < 10;
++      if (release < 45 || (older_chip && release >= 46 && release < 51)) {
++        // Errata up to r44p0 and, up to the G78, in r46 to r50; r44p1 was reported black with it.
++        en_properties.extendedDynamicState = false;
++      }
++      // r44 was reported black with render target contents taken over directly.
++      en_properties.en_no_direct_resolve = release < 45;
++      // Rectangles made by a geometry shader come out incomplete.
++      en_properties.en_rectangles_in_vertex_shader = true;
++      REXUI_INFO(
++          "EN ARM driver check: r{}p{}{}: dynamic rendering {}, draw-time state {}, direct resolves "
++          "{}, rectangles in the vertex shader",
++          release, patch, pretended ? " (pretended)" : "",
++          en_properties.dynamicRendering ? "as set" : "off",
++          en_properties.extendedDynamicState ? "as set" : "off",
++          en_properties.en_no_direct_resolve ? "off" : "as set");
++    } else {
++      REXUI_INFO("EN ARM driver check: not ARM's own driver, nothing changed");
++    }
++  }
++
+   if (device->extensions_.ext_EXT_graphics_pipeline_library &&
+       device->extensions_.ext_KHR_pipeline_library) {
+     if (with_gpu_emulation) {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+index 783a4d6..6922031 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -168,6 +168,10 @@ class VulkanDevice : public rex::NonCopyable {
+ 
+     VkDriverId driverID = static_cast<VkDriverId>(0);
+ 
++    // SDK 0227, EN_ARM_DRIVER_CHECK: what a faulty release of ARM's own driver needs left alone.
++    bool en_no_direct_resolve = false;
++    bool en_rectangles_in_vertex_shader = false;
++
+     // VK_KHR_shader_float_controls (#198, promoted to 1.2)
+ 
+     bool shaderSignedZeroInfNanPreserveFloat32 = false;
+diff --git a/src/gpu/xenos/vulkan/primitive_processor.cpp b/src/gpu/xenos/vulkan/primitive_processor.cpp
+index e012a84..9e498c0 100644
+--- a/src/gpu/xenos/vulkan/primitive_processor.cpp
++++ b/src/gpu/xenos/vulkan/primitive_processor.cpp
+@@ -40,6 +40,7 @@ bool VulkanPrimitiveProcessor::Initialize() {
+       !command_processor_.GetVulkanSettings().force_expand_point_sprites_in_vs.Get();
+   bool rectangle_lists_supported_without_vs_expansion =
+       geometry_shader_primitive_emulation_allowed &&
++      !device_properties.en_rectangles_in_vertex_shader &&
+       !command_processor_.GetVulkanSettings().force_expand_rectangle_lists_in_vs.Get();
+ 
+   if (!InitializeCommon(
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+index 3a236d9..5c50055 100644
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -1271,7 +1271,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
+       }();
+       static u64 en_direct_done = 0, en_direct_pixels = 0, en_direct_all = 0, en_direct_all_pixels = 0;
+       static u64 en_direct_no_kind = 0, en_direct_no_texture = 0;
+-      if (en_direct_mode == 1 && GetPath() == Path::kHostRenderTargets && !draw_resolution_scaled) {
++      if (en_direct_mode == 1 && GetPath() == Path::kHostRenderTargets && !draw_resolution_scaled &&
++          !vulkan_device->GetProperties().en_no_direct_resolve) {
+         const bool depth = resolve_info.IsCopyingDepth();
+         const draw_state::ResolveEDRAMLayout source =
+             depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
+@@ -1384,7 +1385,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
+       }
+       if (GetPath() == Path::kHostRenderTargets) {
+         en_dump_shift_rows_ = en_shift_rows;
+-        if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
++        if (command_processor_.GetXenosSettings().direct_host_resolve.Get() &&
++            !vulkan_device->GetProperties().en_no_direct_resolve) {
+           direct_resolved = TryDirectResolve(resolve_info, copy_shader, draw_resolution_scaled);
+           if (direct_resolved) {
+             ++direct_resolve_success_count_;

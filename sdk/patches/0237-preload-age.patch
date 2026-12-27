@@ -1,0 +1,147 @@
+Subject: EN_PRELOAD_AGE=<17 to 254>: preload vertex data from a large ring too; EN_UPLOAD_LOG=1
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0236)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: in a heavy Gears 3 frame about 13 small memory uploads end the scene's render pass (Mali-G720,
+ per-pass listing of 0234), and a tile-based GPU then stores and loads the whole target for passes of
+ one or two draws. EN_PRELOAD_UPLOADS takes only pages a draw needed in the last 16 frames; memory the
+ title hands out from a larger ring comes back later than that. The switch raises the limit. Pages
+ beyond 16 frames are never held: written again by the title, they go up again at their draw.
+ EN_UPLOAD_LOG=1 lists every 5 s how long ago the pages uploaded at a draw were last needed.
+ Default unchanged (16 frames, no log).
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index 96c4cd2..b730595 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -15,6 +15,8 @@
+ #include <chrono>
+ #include <cstdlib>
+ #include <cstring>
++#include <string>
++#include <cstdio>
+ #include <memory>
+ #include <unordered_map>
+ #include <vector>
+@@ -470,6 +472,38 @@ std::chrono::steady_clock::time_point en_preload_logged;
+ bool EnPreloadOn() {
+   return EnPreloadMode() > 0;
+ }
++// SDK 0237, EN_PRELOAD_AGE=<17 to 254> (default 16, as before): how many frames ago a draw may have
++// last needed a page for the preload to take it. Vertex data the title hands out from a large ring
++// comes back to a page later than that, and each such page then ends the render pass it is needed in.
++// Pages beyond the usual 16 frames are not held (EN_PRELOAD_UPLOADS=2): if the title writes one again
++// it goes up again at its draw, as without the preload.
++constexpr u32 kEnPreloadUsualAge = 16;
++u32 EnPreloadAge() {
++  static const u32 age = [] {
++    const char* value = std::getenv("EN_PRELOAD_AGE");
++    const int n = value && *value ? std::atoi(value) : 0;
++    const u32 a = static_cast<u32>(std::clamp<int>(n, kEnPreloadUsualAge, 254));
++    if (n) REXGPU_INFO("EN preload age: {} frames", a);
++    return a;
++  }();
++  return age;
++}
++// SDK 0237, EN_UPLOAD_LOG=1 (diagnostic): how long ago the pages that go up at a draw, in the middle
++// of a frame, were last needed, and every 5 s the addresses of one frame.
++struct EnUploadLog {
++  u64 requests[5] = {}, pages[5] = {}, frames = 0;
++  std::string one_frame;
++  u32 listed = 0;
++  std::chrono::steady_clock::time_point logged{};
++};
++EnUploadLog en_upload_log;
++bool EnUploadLogOn() {
++  static const bool on = [] {
++    const char* value = std::getenv("EN_UPLOAD_LOG");
++    return value && value[0] == '1';
++  }();
++  return on;
++}
+ }  // namespace
+ 
+ void SharedMemory::PreloadWrittenPages() {
+@@ -477,6 +511,24 @@ void SharedMemory::PreloadWrittenPages() {
+     return;
+   }
+   std::vector<u8>& age = *en_page_age;
++  const u32 en_age_limit = EnPreloadAge();
++  std::vector<u32> en_not_held;
++  if (EnUploadLogOn()) {
++    EnUploadLog& log = en_upload_log;
++    ++log.frames;
++    const auto now = std::chrono::steady_clock::now();
++    if (now - log.logged > std::chrono::seconds(5)) {
++      REXGPU_INFO("EN uploads at a draw 5 s, {} frames, requests (pages) by the frames since the page was last "
++                  "needed: 0-1 {} ({}), 2-16 {} ({}), 17-64 {} ({}), 65-254 {} ({}), longer or never {} ({}) | "
++                  "one frame:{}",
++                  log.frames, log.requests[0], log.pages[0], log.requests[1], log.pages[1], log.requests[2],
++                  log.pages[2], log.requests[3], log.pages[3], log.requests[4], log.pages[4], log.one_frame);
++      log = {};
++      log.logged = now;
++    }
++    log.one_frame.clear();
++    log.listed = 0;
++  }
+   upload_ranges_.clear();
+   {
+     auto lock = AcquireLock();
+@@ -488,7 +540,10 @@ void SharedMemory::PreloadWrittenPages() {
+         rex::bit_scan_forward(invalid, &bit);
+         invalid &= invalid - 1;
+         const u32 page = (i << 6) + bit;
+-        if (age[page] <= 16) {
++        if (age[page] <= en_age_limit) {
++          if (age[page] > kEnPreloadUsualAge) {
++            en_not_held.push_back(page);
++          }
+           if (!upload_ranges_.empty() &&
+               upload_ranges_.back().first + upload_ranges_.back().second == page) {
+             ++upload_ranges_.back().second;
+@@ -542,6 +597,9 @@ void SharedMemory::PreloadWrittenPages() {
+     }
+     std::copy(system_page_flags_valid_.begin(), system_page_flags_valid_.end(),
+               en_frame_valid->begin());
++    for (u32 page : en_not_held) {
++      (*en_frame_valid)[page >> 6] &= ~(static_cast<u64>(1) << (page & 63));
++    }
+   }
+   ++en_preload_frames;
+   const auto now = std::chrono::steady_clock::now();
+@@ -732,6 +790,36 @@ bool SharedMemory::RequestNormalizedRanges(std::span<const std::pair<u32, u32>>
+     if (!en_page_age) {
+       en_page_age = new std::vector<u8>(kBufferSize >> page_size_log2_, 255);
+     }
++    if (EnUploadLogOn()) {
++      EnUploadLog& log = en_upload_log;
++      auto lock = AcquireLock();
++      for (const std::pair<u32, u32>& range : merged_ranges) {
++        const u32 first = range.first >> page_size_log2_;
++        const u32 last = (range.first + range.second - 1) >> page_size_log2_;
++        u32 oldest = 0, pages = 0, first_up = 0;
++        for (u32 page = first; page <= last; ++page) {
++          const u64 valid = system_page_flags_valid_[page >> 6] |
++                            (en_frame_valid ? (*en_frame_valid)[page >> 6] : 0);
++          if (!(valid & (static_cast<u64>(1) << (page & 63)))) {
++            first_up = pages ? first_up : page;
++            ++pages;
++            oldest = std::max<u32>(oldest, (*en_page_age)[page]);
++          }
++        }
++        if (pages) {
++          const u32 k = oldest <= 1 ? 0 : oldest <= 16 ? 1 : oldest <= 64 ? 2 : oldest <= 254 ? 3 : 4;
++          ++log.requests[k];
++          log.pages[k] += pages;
++          if (log.listed < 24) {
++            ++log.listed;
++            char text[64];
++            std::snprintf(text, sizeof(text), " %08X+%u %s age %u,", first_up << page_size_log2_, pages,
++                          en_request_is_index ? "index" : "vertex", oldest);
++            log.one_frame += text;
++          }
++        }
++      }
++    }
+     for (const std::pair<u32, u32>& range : merged_ranges) {
+       const u32 first = range.first >> page_size_log2_;
+       const u32 last = (range.first + range.second - 1) >> page_size_log2_;

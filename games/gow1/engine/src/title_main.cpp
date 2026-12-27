@@ -66,7 +66,7 @@ unsigned ScriptedKeyCode(const std::string& name) {
                 {"y", 0x50},         {"up", 0x57},         {"down", 0x53},     {"left", 0x41},
                 {"right", 0x44},     {"look_left", 0x25},  {"look_up", 0x26},  {"look_right", 0x27},
                 {"look_down", 0x28}, {"lt", 0x51},         {"rt", 0x45},       {"lb", 0x31},
-                {"rb", 0x33}};
+                {"rb", 0x33},        {"shift", 0x10},      {"lshift", 0xA0}};  // D pad: shift+look_<dir>
   for (const auto& known : kNames) {
     if (name == known.name) {
       return known.key;
@@ -195,6 +195,33 @@ void ApplyHashFixups(rex::kernel::TitleRuntime& title, const std::string& path) 
   }
 }
 
+// The generated code is valid only for the disc executable with Title Update 5 applied. When
+// default.xexp is missing beside default.xex, the SDK loads the disc executable alone without a
+// word, and the game then dies on the first thread or call whose address is not in this build's
+// function table (a 0.6.5 player report, 2026-12: "KernelThread::Execute - No function registered
+// at 82612BF0", which in TU5 is the middle of a function). Code words that only TU5 has, checked
+// before the title starts, turn that into one plain line and a clean stop.
+bool IsTitleUpdate5Image(rex::kernel::TitleRuntime& title, rex::u32& bad_address) {
+  static const struct {
+    rex::u32 address;
+    std::array<unsigned char, 8> bytes;
+  } kMarks[] = {
+      {0x825EDB10, {0x7D, 0x88, 0x02, 0xA6, 0x48, 0x4B, 0x07, 0x7D}},  // mflr r12; bl 0x82A9E290
+      {0x82612BF0, {0x3D, 0x80, 0x00, 0x00, 0x61, 0x8C, 0x85, 0x07}},  // lis r12,0; ori r12,r12,0x8507
+      {0x82A9E3E0, {0xF8, 0x61, 0xFF, 0xF8, 0x54, 0x66, 0x07, 0x7E}},  // memcpy: std r3,-8(r1)
+  };
+  rex::kernel::GuestMemory& memory = title.GetGuestMemory();
+  for (const auto& mark : kMarks) {
+    auto span = memory.GetReadOnlySpan(mark.address, mark.bytes.size());
+    if (!span || !std::equal(mark.bytes.begin(), mark.bytes.end(), span->begin(),
+                             [](unsigned char want, std::byte got) { return want == static_cast<unsigned char>(got); })) {
+      bad_address = mark.address;
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 class Gow1App : public rex::app::TitleApp {
@@ -203,6 +230,15 @@ class Gow1App : public rex::app::TitleApp {
 
  protected:
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    if (rex::u32 bad = 0; !IsTitleUpdate5Image(title, bad)) {
+      std::fprintf(stderr,
+                   "gow1 FATAL: the loaded game code is not Gears of War with Title Update 5 (differs at %08X). "
+                   "default.xexp is missing or does not belong to this disc; add the title update again.\n",
+                   bad);
+      std::fflush(stderr);
+      return rex::Err(rex::ErrorCategory::kModule,
+                      "the game files are not Gears of War with Title Update 5 (default.xexp missing or wrong)");
+    }
     std::vector<ScriptedKey> keys = ParseScriptedKeys(std::getenv("EN_GOW1_KEYS"));
     if (!keys.empty()) {
       std::thread([this, keys = std::move(keys)] {
@@ -306,8 +342,31 @@ class Gow1App : public rex::app::TitleApp {
         std::fprintf(stderr, "gow1: image dumped to %s, 0x82000000..%08X\n", dump_path, address);
       }
     }
-    // No downloadable content is installed (owner's rule for all games). The Annex mode files come
-    // with Title Update 5 itself, not as DLC.
+    // EN_GOW1_INSTALL_CONTENT: downloadable content packages (the multiplayer map packs, as the
+    // owner's own files come off a console, title 4D5307D5) to install before the game starts,
+    // separated by ';'. Same path as Gears 3's RAAM's Shadow: each is extracted into the user data
+    // folder (0000000000000000/4D5307D5/00000002/<package> plus its Headers file). Map packs allowed
+    // from 2026-12-22 (owner). The Annex mode files come with Title Update 5 itself, not as DLC.
+    if (const char* packages = std::getenv("EN_GOW1_INSTALL_CONTENT")) {
+      std::string list = packages;
+      size_t pos = 0;
+      while (pos <= list.size()) {
+        size_t end = list.find(';', pos);
+        if (end == std::string::npos) {
+          end = list.size();
+        }
+        const std::string path = list.substr(pos, end - pos);
+        pos = end + 1;
+        if (path.empty()) {
+          continue;
+        }
+        rex::xam::InstallOptions options;
+        options.require_running_title = false;
+        auto installed = title.GetContentManager().InstallContent(std::filesystem::path(path), options);
+        std::fprintf(stderr, "gow1: content package %s: %s\n", path.c_str(),
+                     installed ? "installed" : installed.error().GetDescription().c_str());
+      }
+    }
     return TitleApp::OnTitleLaunch(title);
   }
 };

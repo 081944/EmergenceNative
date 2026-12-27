@@ -1,0 +1,81 @@
+Subject: 128 MiB of headroom above the title memory limit, and a log of the use
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0311)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: Gears of War 3 stopped for good in chapter 18 after two Horde matches in the same session: a request went over
+ the 480 MiB title memory limit and was refused, and the title's out of memory handler stops the game. Requests over the
+ limit are now granted out of a reserve of 128 MiB. The title is still told the limit, so its own sizing does not
+ change; a title that stays under the limit runs exactly as before. EN_MEMORY_RESERVE=<MiB> sets the reserve, 0 restores
+ the hard limit. The physical heaps still end at 512 MiB. Going over and a refusal are logged with their sizes, and the
+ use once a minute (EN_MEMORY_LOG=<seconds>, 0 for none).
+diff --git a/src/kernel/memory.cpp b/src/kernel/memory.cpp
+index 7aaabcb..859a586 100644
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -13,6 +13,8 @@
+ #include <array>
+ #include <atomic>
+ #include <bit>
++#include <chrono>
++#include <cstdlib>
+ #include <cstring>
+ #include <optional>
+ #include <span>
+@@ -730,14 +732,56 @@ u32 GuestAddressSpace::GetBudgetPages() const {
+   return budget_pages_.load(std::memory_order_relaxed);
+ }
+ 
++namespace {
++
++u32 MemoryOption(const char* name, u32 unset, u32 most) {
++  const char* value = std::getenv(name);
++  return value && *value ? static_cast<u32>(std::min<unsigned long>(std::strtoul(value, nullptr, 10), most))
++                         : unset;
++}
++
++// The title's memory use, written at an allocation, at most once in `seconds`.
++void LogTitleMemory(u32 used, u32 budget, u32 seconds) {
++  static std::atomic<u32> peak{0};
++  static std::atomic<i64> next{0};
++  u32 seen = peak.load(std::memory_order_relaxed);
++  while (used > seen && !peak.compare_exchange_weak(seen, used, std::memory_order_relaxed)) {
++  }
++  const i64 now = std::chrono::duration_cast<std::chrono::milliseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count();
++  i64 due = next.load(std::memory_order_relaxed);
++  if (now >= due && next.compare_exchange_strong(due, now + i64{seconds} * 1000, std::memory_order_relaxed)) {
++    REXSYS_INFO("EN title memory: {} KiB in use, most so far {} KiB, limit {} KiB", used * 4,
++                std::max(seen, used) * 4, budget * 4);
++  }
++}
++
++}  // namespace
++
++// EN_MEMORY_RESERVE=<MiB>, 128 unless set, 0 for the console's hard limit: a request over the budget is still
++// granted out of this reserve. The title is not told about it: the memory statistics keep reporting against
++// the budget. It costs host memory only when a title goes over. Physical memory still ends at 512 MiB.
++// EN_MEMORY_LOG=<seconds> between the lines on the use, 60 unless set, 0 for none.
+ bool GuestAddressSpace::ReserveBudgetPages(u32 pages) {
++  static const u32 reserve = MemoryOption("EN_MEMORY_RESERVE", 128, 256) * 256;
++  static const u32 log_seconds = MemoryOption("EN_MEMORY_LOG", 60, 3600);
+   const u32 budget = budget_pages_.load(std::memory_order_relaxed);
+   u32 used = title_pages_.load(std::memory_order_relaxed);
+   do {
+-    if (budget && used + pages > budget) {
++    if (budget && used + pages > budget + reserve) {
++      REXSYS_WARN("EN title memory: refused {} KiB, {} KiB in use, limit {} KiB, reserve {} KiB", pages * 4,
++                  used * 4, budget * 4, reserve * 4);
+       return false;
+     }
+   } while (!title_pages_.compare_exchange_weak(used, used + pages, std::memory_order_relaxed));
++  if (budget && used <= budget && used + pages > budget) {
++    REXSYS_WARN("EN title memory: over the limit of {} KiB with a request of {} KiB, the reserve of {} KiB is in use",
++                budget * 4, pages * 4, reserve * 4);
++  }
++  if (log_seconds) {
++    LogTitleMemory(used + pages, budget, log_seconds);
++  }
+   return true;
+ }
+ 
