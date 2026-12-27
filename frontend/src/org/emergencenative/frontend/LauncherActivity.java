@@ -23,6 +23,10 @@ public final class LauncherActivity extends Activity {
     private static final String GAME = "gow3";
     private static final String ECO = "gow3.thorEco";
 
+    private static final String HUD = "en.frame_hud", STABLE = "en.stable_models";
+    private boolean enabled(String key) { return Prefs.get(this).getBoolean(key, true); }
+
+
     private boolean eco() {
         return Prefs.get(this).getBoolean(ECO, "AYN Thor".equalsIgnoreCase(android.os.Build.MODEL));
     }
@@ -138,6 +142,9 @@ public final class LauncherActivity extends Activity {
                 if (Graphics.AUTO.equals(Graphics.chosen(this)) && Graphics.HIGH.equals(Graphics.effective(this)))
                     game.putExtra(Graphics.EXTRA, Graphics.MEDIUM);
             }
+            game.putExtra(HUD, enabled(HUD) ? "1" : "0");
+            game.putExtra(STABLE, enabled(STABLE) ? "1" : "0");
+
             startActivity(game.putExtra(ButtonMap.EXTRA, buttons.toString()));
             finish();
         } catch (ActivityNotFoundException | SecurityException e) {
@@ -147,7 +154,7 @@ public final class LauncherActivity extends Activity {
 
     private void menu() {
         layout(panel ? "游戏暂停" : "战争机器 3", problem != null ? problem :
-                (panel ? "按键修改在继续时生效。画面设置下次启动生效。" : "按返回键或 Guide 可在游戏中打开设置。"));
+                (panel ? "按键和浮窗在继续时生效。其他设置下次启动生效。" : "按返回键或 Guide 可在游戏中打开设置。"));
         button(panel ? "继续游戏" : "启动游戏", () -> {
             if (panel) leave(); else launch();
         }).requestFocus();
@@ -157,11 +164,14 @@ public final class LauncherActivity extends Activity {
                 finish();
             });
         }
+        button("手柄按键映射", this::mapping);
+        toggle("性能浮窗", HUD);
         Button power = button(eco() ? "节能渲染     开" : "节能渲染     关", null);
         power.setOnClickListener(v -> {
             Prefs.get(this).edit().putBoolean(ECO, !eco()).apply();
             power.setText(eco() ? "节能渲染     开" : "节能渲染     关");
         });
+        toggle("减少模型闪烁", STABLE);
         Button fps = button("帧率上限", null);
         fps.setText("帧率上限     " + FrameRates.chosen(this, GAME) + " FPS");
         fps.setOnClickListener(v -> {
@@ -174,7 +184,6 @@ public final class LauncherActivity extends Activity {
         graphics.setOnClickListener(v -> { Graphics.next(this); graphics.setText(quality()); });
         Button driver = button(driver(), null);
         driver.setOnClickListener(v -> { Drivers.next(this); driver.setText(driver()); });
-        button("手柄按键映射", this::mapping);
         if (panel) button("结束游戏", () -> new AlertDialog.Builder(this)
                 .setMessage("结束本次游戏？未到达检查点的进度可能丢失。")
                 .setNegativeButton("取消", null).setPositiveButton("结束", (dialog, which) -> {
@@ -182,6 +191,14 @@ public final class LauncherActivity extends Activity {
                     setResult(OverlayActivity.RESULT_END);
                     finish();
                 }).show());
+    }
+
+    private void toggle(String title, String key) {
+        Button b = button(title + (enabled(key) ? "     开" : "     关"), null);
+        b.setOnClickListener(v -> {
+            Prefs.get(this).edit().putBoolean(key, !enabled(key)).apply();
+            b.setText(title + (enabled(key) ? "     开" : "     关"));
+        });
     }
 
     private String quality() {
@@ -231,7 +248,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void leave() {
-        if (panel && buttons != null) setResult(RESULT_OK, new Intent().putExtra(ButtonMap.EXTRA, buttons.toString()));
+        if (panel && buttons != null) setResult(RESULT_OK, new Intent().putExtra(ButtonMap.EXTRA, buttons.toString()).putExtra(HUD, enabled(HUD)));
         finish();
     }
 

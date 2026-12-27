@@ -109,6 +109,8 @@ public class GameHostActivity extends SDLActivity {
 
     private void configure() throws IOException {
         buttonMap = new ButtonMap(extra(ButtonMap.EXTRA));
+        org.libsdl.app.TriggerMap.set(buttonMap);
+        hudOn = "1".equals(extra(FrameHud.EXTRA));
         game = String.valueOf(extra("game"));
         String gamePack = extra("game_pack");
         String runtimePack = extra("runtime_pack");
@@ -159,6 +161,10 @@ public class GameHostActivity extends SDLActivity {
             ShaderSeed.merge(new File(gamePack), new File(files, "cache"), titleId);
         } catch (RuntimeException | OutOfMemoryError e) {
             android.util.Log.w(TAG, "Shader seed not merged: " + e);
+        }
+        // Recover the native post-processing path on devices that ran the 85% test build.
+        if ("gow3".equals(game) && new File(files, "en_render_scale.txt").isFile()) {
+            android.util.Log.i(TAG, "gow3: " + Gow2Config.ensure(files, new File(gameRoot, "game"), 100, true));
         }
         // Gears of War 2's render scale, the player's choice in the launcher ("en.render_scale", 100 when absent).
         if ("gow2".equals(game)) {
@@ -286,6 +292,11 @@ public class GameHostActivity extends SDLActivity {
         String options = testOptions();
         if (options != null) {
             tokens.addAll(java.util.Arrays.asList(options.trim().split("\\s+")));
+        }
+        // A stale query can hide newly visible geometry on a camera turn. Leave shadow queries alone.
+        if ("gow3".equals(game) && "1".equals(extra("en.stable_models"))) {
+            tokens.add("--en.env=EN_GOW3_OCCLUSION_PRIMS=visible");
+            android.util.Log.i(TAG, "GOW3 stable models: visible primitive fallback");
         }
         for (String token : tokens) {
             if (!token.startsWith("--en.env=")) {
@@ -592,6 +603,7 @@ public class GameHostActivity extends SDLActivity {
         touch = new TouchControls(this, touchConfig, touchShared || !"1".equals(extra("en.split_pads")), this::openSessionPanel);
         addContentView(touch, new android.view.ViewGroup.LayoutParams(-1, -1));
         touch.requestApplyInsets();
+        if (extra(FrameHud.EXTRA) != null) hud = new FrameHud(this, files);
         startWatching();
     }
 
@@ -681,6 +693,8 @@ public class GameHostActivity extends SDLActivity {
     // Mode button, where the device delivers one, and on Back. This activity is paused under the
     // panel and stays visible. Result 2: the player chose to end the session.
     private final HashSet<Integer> loggedKeys = new HashSet<Integer>();
+    private FrameHud hud;
+    private boolean hudOn;
     private ButtonMap buttonMap = new ButtonMap(null);
     private boolean sessionPanelOpen = false;
 
@@ -727,6 +741,7 @@ public class GameHostActivity extends SDLActivity {
         }
         // Translate before QuickChord so delayed presses and releases follow the same mapping.
         int mapped = buttonMap.translate(code);
+        if (extra(ButtonMap.EXTRA) != null && org.libsdl.app.TriggerMap.key(event, mapped)) return true;
         if (mapped != code && TouchConfig.pad(event.getDevice())) {
             event = new android.view.KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(),
                     mapped, event.getRepeatCount(), event.getMetaState(), event.getDeviceId(), 0,
@@ -828,8 +843,10 @@ public class GameHostActivity extends SDLActivity {
             return;
         }
         sessionPanelOpen = false;
+        if (data != null && data.hasExtra(FrameHud.EXTRA)) hudOn = data.getBooleanExtra(FrameHud.EXTRA, hudOn);
         if (data != null && data.hasExtra(ButtonMap.EXTRA)) {
             buttonMap = new ButtonMap(data.getStringExtra(ButtonMap.EXTRA));
+            org.libsdl.app.TriggerMap.set(buttonMap);
         }
         if (data != null && data.hasExtra(TouchConfig.PREFIX + "mode") && touch != null) {
             touch.apply(TouchConfig.read(data));
@@ -1503,6 +1520,7 @@ public class GameHostActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        if (hud != null) hud.show(false);
         if (touch != null) touch.resume(false);
         // Away from the game (Home, another app, screen off): the loading music stops with it, not in the background.
         endLoadingMusic(true);
@@ -1547,6 +1565,7 @@ public class GameHostActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (hud != null) hud.show(hudOn);
         String mode = gyroMode != null ? gyroMode : extra("en.gyro_aim");
         if (gyro == null && ("aim".equals(mode) || "always".equals(mode))) {
             float gain = 0.65f;

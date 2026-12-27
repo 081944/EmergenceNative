@@ -58,8 +58,18 @@ libraries still use app-private storage. Copying the shared folder alone does no
 Long-press the app icon and choose **游戏设置** on launchers supporting Android shortcuts. During gameplay,
 Back or Guide opens the compact panel. Frame rate, quality and driver changes apply on the next game start.
 40 FPS requires a suitable 120 Hz mode. The physical button mapping applies on resume and is backed up
-in `settings/launcher.json` under `en.button_map`. Each assignment swaps two functions. Analog triggers,
-directional input, touch input and the Guide button keep their original behavior.
+in `settings/launcher.json` under `en.button_map`. Each assignment swaps two functions. LT and RT can trade places or swap with a button. The Thor reports them as BRAKE and GAS.
+Trigger-to-button mapping presses at 55% and releases at 35%. Button-to-trigger sends full travel or rest.
+Directional input, touch input and the Guide button keep their original behavior.
+
+**性能浮窗** shows the five-second presentation count divided by five, median and P95 frame time,
+estimated total process CPU milliseconds per frame across all cores (CPUΣ), median GPU busy milliseconds
+from Vulkan timestamps and GPU utilization. CPUΣ includes parallel workers and may exceed frame time.
+The panel consumes existing log records and pauses with the game. It cannot measure power in watts.
+
+**减少模型闪烁** avoids hiding primitives based on late visibility results. Shadow queries keep their original
+path. Switch it off and restart for a comparison if draw cost rises. Keep 100% screen percentage for Gears 3.
+The 85% test changed scene colors on the Thor. The next start restores 100% on devices with the test marker.
 
 ## What stays in the app's private storage, on purpose
 

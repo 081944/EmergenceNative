@@ -35,6 +35,10 @@ final class Gow2Config {
 
     /** Applies percent (50 to 100) if it is not what is applied already. Returns a line for the log. */
     static String ensure(File files, File gameRoot, int percent) {
+        return ensure(files, gameRoot, percent, false);
+    }
+
+    static String ensure(File files, File gameRoot, int percent, boolean gow3) {
         percent = Math.max(50, Math.min(100, percent));
         File state = new File(files, "en_render_scale.txt");
         int applied = 100;
@@ -43,7 +47,7 @@ final class Gow2Config {
         } catch (IOException | NumberFormatException e) { applied = -1; }   // unknown: work it out from the files
         if (applied == percent) return "render scale " + percent + "% (as before)";
         try {
-            String done = apply(files, gameRoot, percent, applied == 100);
+            String done = apply(files, gameRoot, percent, applied == 100, gow3);
             if (done == null) return "render scale not changed: the game's settings could not be read back exactly";
             Files.write(state.toPath(), String.valueOf(percent).getBytes(StandardCharsets.US_ASCII));
             return "render scale " + percent + "%: " + done;
@@ -52,8 +56,8 @@ final class Gow2Config {
         }
     }
 
-    private static String apply(File files, File gameRoot, int percent, boolean filesAreOriginal) throws IOException {
-        File gear = new File(gameRoot, "GearGame"), cooked = new File(gear, "CookedXenon");
+    private static String apply(File files, File gameRoot, int percent, boolean filesAreOriginal, boolean gow3) throws IOException {
+        File gear = new File(gameRoot, "GearGame"), cooked = new File(gear, gow3 ? "CookedXbox360" : "CookedXenon");
         File[] bundles = cooked.listFiles((d, n) -> n.toLowerCase(Locale.ROOT).startsWith("coalesced_")
                 && n.toLowerCase(Locale.ROOT).endsWith(".bin"));
         File[] tocs = gear.listFiles((d, n) -> n.toLowerCase(Locale.ROOT).startsWith("xbox360toc")
@@ -78,7 +82,7 @@ final class Gow2Config {
             GowjConfig.Bundle bundle;
             try { bundle = new GowjConfig.Bundle(current); } catch (RuntimeException e) { return null; }
             if (!Arrays.equals(bundle.write(), current)) return null;
-            if (!bundle.set(new String[][]{{KEY, value}}, INI)) return null;
+            if (!bundle.set(new String[][]{{KEY, value}}, gow3 ? "xbox360-gearengine.ini" : INI)) return null;
             edited[b] = bundle.write();
             String name = bundles[b].getName().toLowerCase(Locale.ROOT);
             String[] known = lines.get(name);

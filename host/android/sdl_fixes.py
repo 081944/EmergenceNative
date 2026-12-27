@@ -144,6 +144,7 @@ FIXES = [
         synchronized (this) { pads = new ArrayList<SDLJoystick>(mJoysticks); }
         for (SDLJoystick j : pads) {
             if (id != -1 && j.device_id != id) continue;
+            j.triggerButtons = 0;
             for (int i = 0; i < j.axes.size(); i++) {
                 // A stick rests in the middle of its range, a trigger (0 to 1) at the low end.
                 SDLControllerManager.onNativeJoy(j.device_id, i, j.axes.get(i).getMin() < 0 ? 0f : -1f);
@@ -171,6 +172,15 @@ FIXES = [
         """                        synchronized (this) { mJoysticks.remove(i); }
 """,
     ),
+]
+
+
+FIXES += [
+    ("org/libsdl/app/SDLControllerManager.java",
+     "    static class SDLJoystick {", "    static class SDLJoystick {\n        int triggerButtons;"),
+    ("org/libsdl/app/SDLControllerManager.java",
+     "SDLControllerManager.onNativeJoy(joystick.device_id, i, value);",
+     "TriggerMap.axis(joystick, i, value);"),
 ]
 
 
