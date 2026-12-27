@@ -269,7 +269,8 @@ public class GameHostActivity extends SDLActivity {
             // First-run defaults. Keep pack choices unless the developer has an explicit override.
             String[] defaults = {"EN_PRELOAD_UPLOADS=2", "EN_HOLD_WHOLE=1", "EN_DIRECT_RESOLVE=1",
                     "EN_DIRECT_RESOLVE_SEVERAL=1", "EN_SKIP_NULL_DRAWS=1", "EN_CLEAR_QUAD_AS_CLEAR=1",
-                    "EN_FRAMES_IN_FLIGHT=2"};
+                    // SDK 0135 checks both target owners before avoiding a redundant 4x clear/transfer.
+                    "EN_MSAA_CLEAR_QUAD_COMBINED=1", "EN_FRAMES_IN_FLIGHT=2"};
             for (String value : defaults) {
                 String key = "--en.env=" + value.substring(0, value.indexOf('=') + 1);
                 boolean present = false;
@@ -289,14 +290,14 @@ public class GameHostActivity extends SDLActivity {
             String bots = HORDE_BOTS.get(game);
             if (bots != null) tokens.add("--en.env=" + bots);
         }
+        if ("gow3".equals(game) && extra(Gow3Visibility.EXTRA) != null) {
+            String mode = Gow3Visibility.mode(extra(Gow3Visibility.EXTRA));
+            Gow3Visibility.apply(tokens, mode);
+            android.util.Log.i(TAG, "GOW3 visibility: " + mode);
+        }
         String options = testOptions();
         if (options != null) {
             tokens.addAll(java.util.Arrays.asList(options.trim().split("\\s+")));
-        }
-        // A stale query can hide newly visible geometry on a camera turn. Leave shadow queries alone.
-        if ("gow3".equals(game) && "1".equals(extra("en.stable_models"))) {
-            tokens.add("--en.env=EN_GOW3_OCCLUSION_PRIMS=visible");
-            android.util.Log.i(TAG, "GOW3 stable models: visible primitive fallback");
         }
         for (String token : tokens) {
             if (!token.startsWith("--en.env=")) {

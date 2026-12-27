@@ -67,8 +67,18 @@ estimated total process CPU milliseconds per frame across all cores (CPUΣ), med
 from Vulkan timestamps and GPU utilization. CPUΣ includes parallel workers and may exceed frame time.
 The panel consumes existing log records and pauses with the game. It cannot measure power in watts.
 
-**减少模型闪烁** avoids hiding primitives based on late visibility results. Shadow queries keep their original
-path. Switch it off and restart for a comparison if draw cost rises. Keep 100% screen percentage for Gears 3.
+**遮挡剔除** changes on the next game start. **平衡** is the Thor eco default. It uses the last
+visibility result for each primitive, keeps recently visible objects for three seconds when results
+arrive late and ignores old results after a 120 ms gap in queries. The test bounds are 10% larger to
+anticipate objects entering view. **优先性能** uses unmodified bounds, a 350 ms hold and a 450 ms gap.
+Both protect camera cuts during cinematics. **优先防闪烁**
+keeps the previous always-visible fallback for ordinary primitives at higher draw cost. Explicitly
+enabling the old anti-flicker setting retains this mode until a new mode is selected. Shadow queries
+are unchanged. Developer overrides in en_args.txt win over these presets.
+
+The eco profile enables SDK 0135 for eligible combined color and depth/stencil clears. The runtime
+checks target ownership and sample invariance. Generic tile merging is left disabled because the
+Gears 3 scene does not use the two-tile base pass (SDK 0121). Keep 100% screen percentage for Gears 3.
 The 85% test changed scene colors on the Thor. The next start restores 100% on devices with the test marker.
 
 ## What stays in the app's private storage, on purpose

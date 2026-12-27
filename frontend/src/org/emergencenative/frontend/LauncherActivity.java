@@ -17,15 +17,31 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import org.emergencenative.host.ButtonMap;
+import org.emergencenative.host.Gow3Visibility;
 
 /** Direct launch and the in-game panel share the same settings in the launcher process. */
 public final class LauncherActivity extends Activity {
     private static final String GAME = "gow3";
     private static final String ECO = "gow3.thorEco";
 
-    private static final String HUD = "en.frame_hud", STABLE = "en.stable_models";
+    private static final String HUD = "en.frame_hud";
     private boolean enabled(String key) { return Prefs.get(this).getBoolean(key, true); }
 
+
+    private String visibility() {
+        String saved = Prefs.get(this).getString(Gow3Visibility.EXTRA, null);
+        if (saved != null) return Gow3Visibility.mode(saved);
+        // An explicitly selected anti-flicker option survives an upgrade. The previous
+        // default was implicit and forced all ordinary primitives to remain visible.
+        if (Prefs.get(this).getBoolean("en.stable_models", false)) return Gow3Visibility.STABLE;
+        return eco() ? Gow3Visibility.BALANCED : Gow3Visibility.STABLE;
+    }
+
+    private String visibilityLabel() {
+        String mode = visibility();
+        return "遮挡剔除     " + (Gow3Visibility.FAST.equals(mode) ? "优先性能" :
+                Gow3Visibility.STABLE.equals(mode) ? "优先防闪烁" : "平衡");
+    }
 
     private boolean eco() {
         return Prefs.get(this).getBoolean(ECO, "AYN Thor".equalsIgnoreCase(android.os.Build.MODEL));
@@ -143,7 +159,7 @@ public final class LauncherActivity extends Activity {
                     game.putExtra(Graphics.EXTRA, Graphics.MEDIUM);
             }
             game.putExtra(HUD, enabled(HUD) ? "1" : "0");
-            game.putExtra(STABLE, enabled(STABLE) ? "1" : "0");
+            game.putExtra(Gow3Visibility.EXTRA, visibility());
 
             startActivity(game.putExtra(ButtonMap.EXTRA, buttons.toString()));
             finish();
@@ -167,11 +183,16 @@ public final class LauncherActivity extends Activity {
         button("手柄按键映射", this::mapping);
         toggle("性能浮窗", HUD);
         Button power = button(eco() ? "节能渲染     开" : "节能渲染     关", null);
+        Button culling = button(visibilityLabel(), null);
         power.setOnClickListener(v -> {
             Prefs.get(this).edit().putBoolean(ECO, !eco()).apply();
             power.setText(eco() ? "节能渲染     开" : "节能渲染     关");
+            culling.setText(visibilityLabel());
         });
-        toggle("减少模型闪烁", STABLE);
+        culling.setOnClickListener(v -> {
+            Prefs.get(this).edit().putString(Gow3Visibility.EXTRA, Gow3Visibility.next(visibility())).apply();
+            culling.setText(visibilityLabel());
+        });
         Button fps = button("帧率上限", null);
         fps.setText("帧率上限     " + FrameRates.chosen(this, GAME) + " FPS");
         fps.setOnClickListener(v -> {
