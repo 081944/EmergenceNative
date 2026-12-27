@@ -1,0 +1,372 @@
+Subject: EN_FAST_REGISTERS=1, EN_CHECK_HASH=1, cheap clock for log lines: less work on the command thread
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0305)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: a processor profile of Gears 2's Free Parking on a warm Mali-G720 tablet (simpleperf, 10 s): the command
+ thread limits the frame rate there, and of its time 16% went into storing registers one virtual call at a time,
+ 5.5% into comparing preloaded pages with their copies plus 4% into making those copies, 3.5% into reading the clock.
+ EN_FAST_REGISTERS=1 stores runs of context registers and constants in one go. EN_CHECK_HASH=1 has the
+ 0108 check compare 64-bit hashes instead of copies. The clock for "is a 5 s line due" is the coarse one now, without
+ a switch. Neither switch is tied to Mali. Both off by default. Not run yet.
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+index 0326efa..47cf91b 100644
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -668,6 +668,19 @@ u32 CommandProcessor::ReadRegisterValue(u32 index) const {
+   return it != extended_register_values_.end() ? it->second : 0;
+ }
+ 
++// SDK 0306, EN_FAST_REGISTERS=1: a packet that writes a run of context registers or constants stores it in
++// one go. One virtual call per register, with the look for special ones each time, was 16% of the
++// command thread in Gears 2's heaviest scene on the Mali tablet. The special registers (scratch, coherency,
++// gamma ramp) all lie below 0x2000 and still take the long way.
++static bool EnFastRegisters() {
++  static const bool on = [] {
++    const char* value = std::getenv("EN_FAST_REGISTERS");
++    const bool o = value && value[0] == '1';
++    if (o) REXGPU_INFO("EN fast registers: on");
++    return o;
++  }();
++  return on;
++}
+ void CommandProcessor::WriteRegister(u32 index, u32 value) {
+   xenos::RegisterFile& regs = *register_file_;
+   if (index >= xenos::RegisterFile::kRegisterCount) {
+@@ -819,6 +832,11 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
+ }
+ 
+ void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) {
++  if (num_registers && EnFastRegisters() && start_index >= 0x2000 &&
++      start_index + num_registers - 1 <= 0x2FFF) {  // SDK 0306
++    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
++    return;
++  }
+   for (u32 i = 0; i < num_registers; ++i) {
+     u32 data = memory::load<be_u32>(base + i);
+     WriteRegister(start_index + i, data);
+@@ -1019,6 +1037,22 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet
+ 
+   u32 base_index = (packet & 0x7FFF);
+   u32 write_one_reg = (packet >> 15) & 0x1;
++  if (!write_one_reg && EnFastRegisters()) {  // SDK 0306
++    const u32 last_index = base_index + count - 1;
++    if (base_index >= 0x2000 && last_index <= 0x2FFF) {
++      // Context registers: stored, nothing else hangs on them.
++      u32* values = register_file_->values + base_index;
++      for (u32 m = 0; m < count; m++) {
++        values[m] = reader->ReadAndSwap<u32>();
++      }
++      return true;
++    }
++    if (count > 1 && ((base_index >= 0x4000 && last_index <= 0x47FF) ||    // float constants
++                      (base_index >= 0x4800 && last_index <= 0x48BF))) {   // fetch constants
++      WriteRegisterRangeFromRing(reader, base_index, count);
++      return true;
++    }
++  }
+   for (u32 m = 0; m < count; m++) {
+     u32 reg_data = reader->ReadAndSwap<u32>();
+     u32 target_index = write_one_reg ? base_index : base_index + m;
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index fd0399c..538cc85 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -30,6 +30,7 @@
+ #include "gpu/xenos/shared_memory.h"
+ #include <rex/math.h>
+ #include <rex/memory.h>
++#include <xxhash.h>
+ 
+ namespace rex::gpu {
+ 
+@@ -431,6 +432,18 @@ struct EnShadow {
+   std::chrono::steady_clock::time_point logged = std::chrono::steady_clock::now();
+ };
+ EnShadow* en_shadow = nullptr;
++// SDK 0306, EN_CHECK_HASH=1: the 0108 check keeps a 64-bit hash of what went up in place of a copy, so
++// each page is read twice instead of copied, then read along with its copy.
++std::unordered_map<u32, u64> en_verify_hash;
++bool EnCheckHash() {
++  static const bool on = [] {
++    const char* value = std::getenv("EN_CHECK_HASH");
++    const bool o = value && value[0] == '1';
++    if (o) REXGPU_INFO("EN check hash: on");
++    return o;
++  }();
++  return on;
++}
+ int EnVerifyMode() {
+   static const int mode = [] {
+     const char* value = std::getenv("EN_PRELOAD_VERIFY");
+@@ -628,12 +641,20 @@ void SharedMemory::PreloadWrittenPages() {
+     }
+     en_verify_bytes->clear();
+     en_verify_index->clear();
++    en_verify_hash.clear();
++    const bool by_hash = EnCheckHash() && !EnVerifyMode();
+     const u32 page_size = 1u << page_size_log2_;
+     for (const std::pair<u32, u32>& range : upload_ranges_) {
+       if (auto span = physical_memory_.GetReadOnlyPhysicalSpan(
+               {range.first << page_size_log2_, range.second << page_size_log2_})) {
+         const u32 offset = static_cast<u32>(en_verify_bytes->size());
+         const u8* bytes = reinterpret_cast<const u8*>(span->data());
++        if (by_hash) {
++          for (u32 i = 0; i < range.second; ++i) {
++            en_verify_hash[range.first + i] = XXH3_64bits(bytes + static_cast<size_t>(i) * page_size, page_size);
++          }
++          continue;
++        }
+         en_verify_bytes->insert(en_verify_bytes->end(), bytes, bytes + span->size());
+         for (u32 i = 0; i < range.second; ++i) {
+           (*en_verify_index)[range.first + i] = offset + i * page_size;
+@@ -835,6 +856,29 @@ bool SharedMemory::RequestNormalizedRanges(std::span<const std::pair<u32, u32>>
+       sh.checks = sh.stale = sh.stale_preload = sh.stale_draw = sh.stale_index = sh.stale_vertex = 0;
+     }
+   }
++  if (en_hold_this_request && !en_verify_hash.empty()) {  // SDK 0306, else as below
++    const u32 page_size = 1u << page_size_log2_;
++    auto lock = AcquireLock();
++    for (const std::pair<u32, u32>& range : merged_ranges) {
++      const u32 last = (range.first + range.second - 1) >> page_size_log2_;
++      for (u32 page = range.first >> page_size_log2_; page <= last; ++page) {
++        auto it = en_verify_hash.find(page);
++        if (it == en_verify_hash.end()) continue;
++        const u64 bit = static_cast<u64>(1) << (page & 63);
++        if (system_page_flags_valid_[page >> 6] & bit) {
++          ++en_verify_compared;
++          auto span = physical_memory_.GetReadOnlyPhysicalSpan({page << page_size_log2_, page_size});
++          if (span && XXH3_64bits(span->data(), page_size) != it->second) {
++            if (!en_verify_stale) en_verify_first_stale = page << page_size_log2_;
++            ++en_verify_stale;
++            system_page_flags_valid_[page >> 6] &= ~bit;
++            if (en_frame_valid) (*en_frame_valid)[page >> 6] &= ~bit;
++          }
++        }
++        en_verify_hash.erase(it);
++      }
++    }
++  }
+   if (en_verify_index && en_hold_this_request && !en_verify_index->empty()) {
+     const u32 page_size = 1u << page_size_log2_;
+     auto lock = AcquireLock();
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index b90716e..74c8434 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -295,6 +295,18 @@ std::atomic<u64> g_en_draws_left_out{0};
+ // which time its submissions have completed. Logged every 5 s as milliseconds per frame by kind.
+ // A timestamp makes the driver wait for the GPU to finish what came before, so frame rates with
+ // the profile on are not the game's: read the shares.
++// SDK 0306: for "is a 5 s line due" next to a draw: exact to a few milliseconds, and it does not read the
++// hardware counter, which was 3.5% of the command thread on the Mali tablet.
++std::chrono::steady_clock::time_point EnLogClock() {
++#if defined(__linux__)
++  timespec ts{};
++  if (clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) == 0) {
++    return std::chrono::steady_clock::time_point(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
++        std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec)));
++  }
++#endif
++  return std::chrono::steady_clock::now();
++}
+ struct EnGpuProfile {
+   static constexpr u32 kMarks = 4096;
+   static constexpr u32 kKinds = 12;
+@@ -1879,7 +1891,7 @@ bool VulkanCommandProcessor::EnReplayFlush(bool last) {
+                                           std::chrono::steady_clock::now() - wait_start)
+                                           .count());
+       ++rp.submissions;
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - rp.logged >= std::chrono::seconds(5)) {
+         rp.logged = now;
+         REXGPU_INFO("EN replay 5 s: {} submissions executed on the second thread in {} hand-overs "
+@@ -6219,7 +6231,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+             shared_memory_->OnPhysicalWrite({vb_address, vb_bytes}, true);
+           }
+         }
+-        const auto now = std::chrono::steady_clock::now();
++        const auto now = EnLogClock();
+         if (now - boxes.logged >= std::chrono::seconds(5)) {
+           REXGPU_INFO("EN occlusion boxes 5 s: {} query draws, {} boxes enlarged, {} left as too "
+                       "large, {} array passes, {} slots known",
+@@ -6276,7 +6288,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       static u64 en_skipped = 0;
+       static auto en_skipped_logged = std::chrono::steady_clock::now();
+       ++en_skipped;
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_skipped_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN skip vs 5 s: {} draws left out", en_skipped);
+         en_skipped = 0;
+@@ -6302,7 +6314,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       static u64 en_null_draws = 0;
+       static auto en_null_logged = std::chrono::steady_clock::now();
+       ++en_null_draws;
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_null_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN null draws 5 s: {} draws that change nothing{}", en_null_draws,
+                     en_null_mode == 1 ? ", left out" : " (counted only)");
+@@ -6599,7 +6611,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       static auto en_skipped_logged = std::chrono::steady_clock::now();
+       ++en_skipped;
+       en_skipped_indices += index_count;
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_skipped_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN skip depth-only 5 s: {} draws ({} indices) left out", en_skipped,
+                     en_skipped_indices);
+@@ -6640,7 +6652,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+         EndRenderPass();
+         ++en_range_breaks;
+       }
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_range_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN pass break range 5 s: {} breaks, last frame {} draws", en_range_breaks,
+                     en_range_last_count);
+@@ -6675,7 +6687,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+           static u64 en_breaks = 0;
+           static auto en_breaks_logged = std::chrono::steady_clock::now();
+           ++en_breaks;
+-          const auto now = std::chrono::steady_clock::now();
++          const auto now = EnLogClock();
+           if (now - en_breaks_logged >= std::chrono::seconds(5)) {
+             REXGPU_INFO("EN pass break 5 s: {} draws started a new render pass", en_breaks);
+             en_breaks = 0;
+@@ -6702,7 +6714,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       }
+     }
+     if (cb.on || cb.log) {
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - cb.logged >= std::chrono::seconds(5)) {
+         if (cb.on) {
+           REXGPU_INFO("EN pass break after copy 5 s: {} resolves to {}, {} draws started a new "
+@@ -6741,7 +6753,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     static u64 en_unchecked[3] = {};
+     static auto en_unchecked_logged = std::chrono::steady_clock::now();
+     ++en_unchecked[!is_rasterization_done ? 0 : (memexport_used_vertex || memexport_used_pixel) ? 1 : 2];
+-    const auto now = std::chrono::steady_clock::now();
++    const auto now = EnLogClock();
+     if (now - en_unchecked_logged >= std::chrono::seconds(5)) {
+       REXGPU_INFO("EN msaa clear quads not checked 5 s: rasterization off {}, memexport {}, pixel "
+                   "shader without colour or colour without pixel shader {}",
+@@ -7382,7 +7394,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+           }
+         }
+       }
+-      const auto en_tile_now = std::chrono::steady_clock::now();
++      const auto en_tile_now = EnLogClock();
+       if (en_tile_now - en_tile_logged > std::chrono::seconds(5)) {
+         en_tile_logged = en_tile_now;
+         REXGPU_INFO("EN tiles 5 s: {} draws to multisampled surfaces with the window not shifted, {} with it "
+@@ -7477,7 +7489,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+           }
+         }
+       }
+-      const auto en_now = std::chrono::steady_clock::now();
++      const auto en_now = EnLogClock();
+       if (en_now - en_logged > std::chrono::seconds(5)) {
+         en_logged = en_now;
+         REXGPU_INFO("EN vfetch 5 s: {} draws, {} vertex bindings, {} read past their declared size "
+@@ -7779,7 +7791,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     c_prev_ps = pixel_shader != nullptr;
+     c_prev_zw = c_zw;
+     c_prev_tex = in_render_pass_ && used_texture_mask;
+-    const auto now = std::chrono::steady_clock::now();
++    const auto now = EnLogClock();
+     if (now - c_logged >= std::chrono::seconds(5)) {
+       std::pair<u64, u32> ks[4] = {};
+       for (const auto& e : k_surf) {
+@@ -7928,7 +7940,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       static u64 en_cleared = 0;
+       static auto en_cleared_logged = std::chrono::steady_clock::now();
+       ++en_cleared;
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_cleared_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN clear quads as clears 5 s: {}", en_cleared);
+         en_cleared = 0;
+@@ -8204,7 +8216,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       static u64 en_vonly_breaks = 0;
+       static auto en_vonly_logged = std::chrono::steady_clock::now();
+       ++en_vonly_breaks;
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_vonly_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN pass break after vertex-only 5 s: {} draws ended their render pass",
+                     en_vonly_breaks);
+@@ -8243,7 +8255,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+         ++en_ends;
+         EndRenderPass();
+       }
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_cap_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN pass cap 5 s: largest pass {} vertices in {} draws; {} passes ended at the "
+                     "cap", en_max_vertices, en_max_draws, en_ends);
+@@ -8261,7 +8273,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+           static u64 en_breaks = 0;
+           static auto en_breaks_logged = std::chrono::steady_clock::now();
+           ++en_breaks;
+-          const auto now = std::chrono::steady_clock::now();
++          const auto now = EnLogClock();
+           if (now - en_breaks_logged >= std::chrono::seconds(5)) {
+             REXGPU_INFO("EN pass break after 5 s: {} draws ended their render pass", en_breaks);
+             en_breaks = 0;
+@@ -8293,7 +8305,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+         en_mx_base = memexport_ranges_.empty() ? 0 : memexport_ranges_.front().base_address_dwords << 2;
+         en_mx_size = memexport_ranges_.empty() ? 0 : memexport_ranges_.front().size_bytes;
+       }
+-      const auto now = std::chrono::steady_clock::now();
++      const auto now = EnLogClock();
+       if (now - en_mx_logged >= std::chrono::seconds(5)) {
+         REXGPU_INFO("EN memexport 5 s: {} draws could export; last vs {:016X} ps {:016X}, first "
+                     "range {:08X} size {}",
+@@ -8454,7 +8466,7 @@ bool VulkanCommandProcessor::EnExportInComputeDispatch(
+   static auto logged_at = std::chrono::steady_clock::now();
+   ++dispatches;
+   vertices += vertex_count;
+-  const auto now = std::chrono::steady_clock::now();
++  const auto now = EnLogClock();
+   if (now - logged_at >= std::chrono::seconds(5)) {
+     REXGPU_INFO("EN export in compute 5 s: {} dispatches, {} vertices; last vs {:016X}, {} vertices "
+                 "to {:08X}",
+@@ -8479,7 +8491,7 @@ void VulkanCommandProcessor::EnNarrowDrawWaits(
+   static u64 draws = 0, with_pending = 0, waits = 0;
+   static auto logged_at = std::chrono::steady_clock::now();
+   if ((++draws & 1023) == 0) {
+-    const auto now = std::chrono::steady_clock::now();
++    const auto now = EnLogClock();
+     if (now - logged_at >= std::chrono::seconds(5)) {
+       REXGPU_INFO("EN vertex waits 5 s: {} draws, {} with resolves the vertex stages had not seen, "
+                   "{} read one and waited", draws, with_pending, waits);
+@@ -8804,7 +8816,7 @@ bool VulkanCommandProcessor::IssueCopy() {
+         render_target_cache_->EnSetNextResolveTileRows(0, tiles.rows);
+       }
+     }
+-    const auto tile_now = std::chrono::steady_clock::now();
++    const auto tile_now = EnLogClock();
+     if (tile_now - tiles.logged > std::chrono::seconds(5)) {
+       tiles.logged = tile_now;
+       REXGPU_INFO("EN tile merge 5 s: {} first-tile draws opened to all rows, {} second-tile draws "
+@@ -10001,7 +10013,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+       for (u32 i = 0; i < 3; ++i) {
+         area_why[i] += why[i];
+       }
+-      const auto area_now = std::chrono::steady_clock::now();
++      const auto area_now = EnLogClock();
+       if (area_from_scissor && area_now - area_logged > std::chrono::seconds(5)) {
+         REXGPU_INFO("EN render area 5 s: {} passes begun with the union of their scissors, {} with the "
+                     "whole framebuffer ({} had no draw, {} an untracked scissor, a clear or an attachment "
+@@ -10886,7 +10898,7 @@ void VulkanCommandProcessor::UpdateDynamicState(
+                       u32(normalized_depth_control.zfunc), depth_bias_constant_factor,
+                       depth_bias_slope_factor);
+         }
+-        const auto now = std::chrono::steady_clock::now();
++        const auto now = EnLogClock();
+         if (now - last_log >= std::chrono::seconds(5)) {
+           last_log = now;
+           REXGPU_INFO(

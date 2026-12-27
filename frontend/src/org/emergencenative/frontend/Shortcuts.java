@@ -47,7 +47,7 @@ final class Shortcuts {
      * new language). Cheap when nothing changed; the pictures are made off the main thread.
      */
     static void publish(MainActivity a) {
-        if (a.games == null || a.games.demo != null) return;
+        if (a.games == null || a.games.demo != null || a.games.checking()) return;
         final ArrayList<Games.Game> ready = new ArrayList<>();
         StringBuilder key = new StringBuilder(T.chosen(a));
         for (Games.Game g : Games.ALL) {
@@ -71,7 +71,7 @@ final class Shortcuts {
                 for (ShortcutInfo s : sm.getPinnedShortcuts())
                     for (Games.Game g : Games.ALL) if (s.getId().equals("play-" + g.id)) pinned.add(info(app, g));
                 if (!pinned.isEmpty()) sm.updateShortcuts(pinned);
-            } catch (RuntimeException e) { Journal.note("shortcuts", String.valueOf(e)); }
+            } catch (RuntimeException e) { Journal.note("shortcuts", e.getClass().getSimpleName()); }
         }, "shortcuts").start();
     }
 
@@ -81,7 +81,7 @@ final class Shortcuts {
             ShortcutManager sm = c.getSystemService(ShortcutManager.class);
             if (sm == null || !sm.isRequestPinShortcutSupported()) return false;
             return sm.requestPinShortcut(info(c, g), null);
-        } catch (RuntimeException e) { Journal.note("shortcut pin", String.valueOf(e)); return false; }
+        } catch (RuntimeException e) { Journal.note("shortcut pin", e.getClass().getSimpleName()); return false; }
     }
 
     /**

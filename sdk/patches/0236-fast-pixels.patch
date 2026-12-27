@@ -1,0 +1,234 @@
+Subject: EN_FAST_PIXELS=<bits>: cheaper forms of the translated pixel shaders
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0235)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: pixel work is about half of a heavy Gears 3 frame on the Mali-G720, and a translated material
+ shader carries, for every texture read, a second read for signed formats and a switch with three
+ decodings for every channel, chosen while it runs. Bits, all off by default, also for measuring
+ which part costs: 1 mip level found by the hardware with a bias instead of gradients, 2 multiplies
+ and adds may be fused, 4 plain multiply (not the console's zero rule), 8 one check for plain
+ unsigned textures, 16 every texture taken as plain unsigned (wrong picture), 32 half precision
+ allowed (wrong in places). 1, 2 and 8 are meant to keep the picture; 4, 16 and 32 only measure.
+ With the switch unset the modules are the same, byte for byte (13 heavy shaders compared).
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_builder.h b/src/gpu/xenos/pipeline/shader/spirv_builder.h
+index b9dbab9..f1eb94d 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_builder.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_builder.h
+@@ -24,6 +24,19 @@
+ 
+ namespace rex::gpu {
+ 
++// SDK 0236, EN_FAST_PIXELS (bits, default 0): cheaper forms in pixel shaders.
++//   1: the hardware works out the mip level (with a bias) instead of being given gradients, for 2D
++//      and cube textures without gradients of the title's own. The same level, but for rounding.
++//   2: multiplies and adds may be fused.
++//   4: a plain multiply: zero times infinity or NaN is no longer zero, as it is on the console.
++//      The picture can break; for measuring.
++//   8: one check for textures whose channels are all plain unsigned, instead of a switch for each
++//      channel. The same result.
++//  16: every texture is taken as plain unsigned. Wrong colours and normals; for measuring what the
++//      handling of the channel formats costs.
++//  32: half precision allowed for the arithmetic. Wrong in places; for measuring.
++u32 GetEnFastPixels();
++
+ class SPIRVBuilder : public spv::Builder {
+  public:
+   SPIRVBuilder(unsigned int spv_version, unsigned int user_number,
+@@ -32,6 +45,9 @@ class SPIRVBuilder : public spv::Builder {
+ 
+   using spv::Builder::createSelectionMerge;
+ 
++  bool en_may_fuse = false;  // SDK 0236
++  bool en_half = false;      // SDK 0236
++
+   spv::Id CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1, spv::Id operand2,
+                        spv::Id operand3, spv::Id operand4);
+ 
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_builder.cpp b/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
+index 4865537..4cc2679 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
+@@ -39,17 +39,35 @@ spv::Id SPIRVBuilder::CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id ope
+   return result;
+ }
+ 
++u32 GetEnFastPixels() {
++  static const u32 bits = [] {
++    const char* const v = std::getenv("EN_FAST_PIXELS");
++    return v ? static_cast<u32>(std::strtoul(v, nullptr, 10)) : 0u;
++  }();
++  return bits;
++}
++
+ spv::Id SPIRVBuilder::CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id,
+                                                  spv::Id operand) {
+   spv::Id result = createUnaryOp(op_code, type_id, operand);
+-  addDecoration(result, spv::DecorationNoContraction);
++  if (!en_may_fuse) {
++    addDecoration(result, spv::DecorationNoContraction);
++  }
++  if (en_half) {
++    addDecoration(result, spv::DecorationRelaxedPrecision);
++  }
+   return result;
+ }
+ 
+ spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
+                                                spv::Id operand2) {
+   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
+-  addDecoration(result, spv::DecorationNoContraction);
++  if (!en_may_fuse) {
++    addDecoration(result, spv::DecorationNoContraction);
++  }
++  if (en_half) {
++    addDecoration(result, spv::DecorationRelaxedPrecision);
++  }
+   return result;
+ }
+ 
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+index 0a28cd7..ea9443b 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -174,6 +174,8 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
+ void SPIRVShaderTranslator::StartTranslation() {
+   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
+                                             nullptr);
++  builder_->en_may_fuse = IsPixelShader() && (GetEnFastPixels() & 2);
++  builder_->en_half = IsPixelShader() && (GetEnFastPixels() & 32);
+ 
+   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::CapabilityTessellation
+                                                   : spv::CapabilityShader);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+index 17a06bd..91f14fd 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+@@ -24,6 +24,9 @@ namespace rex::gpu {
+ 
+ spv::Id SPIRVShaderTranslator::ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs,
+                                                       spv::Id operand_1_abs) {
++  if (IsPixelShader() && (GetEnFastPixels() & 4)) {
++    return value;
++  }
+   StartNewBlockIfTerminated();
+   int num_components = builder_->getNumComponents(value);
+   REX_ASSERT(builder_->getNumComponents(operand_0_abs) == num_components);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+index 1c73d75..f0cd54a 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -12,6 +12,7 @@
+ #include <climits>
+ #include <cmath>
+ #include <memory>
++#include <optional>
+ #include <sstream>
+ #include <utility>
+ 
+@@ -1096,6 +1097,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                       id_vector_temp_),
+           spv::NoPrecision);
++      if (IsPixelShader() && (GetEnFastPixels() & 16)) {
++        swizzled_signs_word = const_uint_0_;  // SDK 0236
++      }
+       u32 swizzled_signs_word_offset = 8 * (fetch_constant_index & 3);
+ 
+       spv::Builder::TextureParameters texture_parameters = {};
+@@ -1238,7 +1242,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+         }
+ 
+         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
+-        if (use_computed_lod) {
++        // SDK 0236: the gradients below are those of the coordinates scaled by 2^lod, which is the
++        // level the hardware finds by itself plus lod.
++        const bool en_implicit_lod =
++            use_computed_lod && !instr.attributes.use_register_gradients && IsPixelShader() &&
++            (instr.dimension == xenos::FetchOpDimension::k2D ||
++             instr.dimension == xenos::FetchOpDimension::kCube) &&
++            (GetEnFastPixels() & 1);
++        if (en_implicit_lod) {
++          texture_parameters.bias = lod;
++        } else if (use_computed_lod) {
+           spv::Id lod_gradient_scale = builder_->CreateUnaryBuiltinCall(
+               type_float, ext_inst_glsl_std_450_, GLSLstd450Exp2, lod);
+           switch (instr.dimension) {
+@@ -1383,7 +1396,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+         }
+ 
+         spv::ImageOperandsMask image_operands_mask =
+-            use_computed_lod ? spv::ImageOperandsGradMask : spv::ImageOperandsLodMask;
++            en_implicit_lod    ? spv::ImageOperandsMaskNone
++            : use_computed_lod ? spv::ImageOperandsGradMask
++                               : spv::ImageOperandsLodMask;
+         spv::Id sample_result_unsigned, sample_result_signed;
+         if (!use_computed_lod) {
+           texture_parameters.lod = lod;
+@@ -1566,7 +1581,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           sample_result_signed =
+               if_data_is_3d.CreateMergePhi(sample_result_signed_3d, sample_result_signed_stacked);
+         } else {
+-          if (use_computed_lod) {
++          if (use_computed_lod && !en_implicit_lod) {
+             texture_parameters.gradX = gradients_h;
+             texture_parameters.gradY = gradients_v;
+           }
+@@ -1649,6 +1664,27 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+ 
+         spv::Id const_float_2 = builder_->makeFloatConstant(2.0f);
+         spv::Id const_float_minus_1 = builder_->makeFloatConstant(-1.0f);
++        // SDK 0236: channels that are all plain unsigned (sign 0) skip the switches below.
++        std::optional<SPIRVBuilder::IfBuilder> en_if_not_plain;
++        spv::Id en_plain[4] = {};
++        if (IsPixelShader() && (GetEnFastPixels() & 8)) {
++          u32 sign_bits = 0;
++          for (u32 i = 0; i < 4; ++i) {
++            if (used_result_nonzero_components & (UINT32_C(1) << i)) {
++              sign_bits |= UINT32_C(0b11) << (swizzled_signs_word_offset + 2 * i);
++              en_plain[i] = features_.image_view_format_swizzle
++                                ? builder_->createCompositeExtract(sample_result_unsigned,
++                                                                   type_float, i)
++                                : result[i];
++            }
++          }
++          spv::Id not_plain = builder_->createBinOp(
++              spv::OpINotEqual, type_bool,
++              builder_->createBinOp(spv::OpBitwiseAnd, type_uint, swizzled_signs_word,
++                                    builder_->makeUintConstant(sign_bits)),
++              const_uint_0_);
++          en_if_not_plain.emplace(not_plain, spv::SelectionControlDontFlattenMask, *builder_);
++        }
+         {
+           u32 result_remaining_components = used_result_nonzero_components;
+           u32 result_component_index;
+@@ -1729,6 +1765,15 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           }
+         }
+ 
++        if (en_if_not_plain) {
++          en_if_not_plain->MakeEndIf();
++          for (u32 i = 0; i < 4; ++i) {
++            if (en_plain[i] != spv::NoResult) {
++              result[i] = en_if_not_plain->CreateMergePhi(result[i], en_plain[i]);
++            }
++          }
++        }
++
+         spv::Id result_exponent_bias = builder_->CreateBinBuiltinCall(
+             type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1,
+             builder_->createTriOp(spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 9c578a0..182af20 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -206,6 +206,10 @@ VulkanPipelineCache::~VulkanPipelineCache() {
+ }
+ 
+ bool VulkanPipelineCache::Initialize() {
++  if (GetEnFastPixels()) {
++    REXGPU_INFO("EN fast pixels: {} (1 mip level by the hardware, 2 fused, 4 plain multiply, 8 one "
++                "sign check, 16 all unsigned, 32 half precision)", GetEnFastPixels());
++  }
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+ 
+   bool edram_fragment_shader_interlock =

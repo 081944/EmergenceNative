@@ -1,0 +1,205 @@
+Subject: EN_HOLD_WHOLE=1: hold a frame's data only once the title has finished writing the frame
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0304)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: Gears 3 on a Mali-G720, first visit with empty caches: for one to four frames at a time, up to eight seconds
+ after a long pause, screen quads, their colours and text are garbage (in recordings since 2026-12-25). EN_PRELOAD_UPLOADS=2
+ keeps a page that was valid when the frame opened, on the grounds that the title had written the whole frame by
+ then. It sends its commands in pieces, so when it is the slower side the frame opens while its end is still
+ being written, and that end is drawn with older data. The kernel now notes each VdSwap; a frame opened before its
+ own swap was asked for holds nothing until then. log only counts. Not tied to Mali: every title with
+ EN_PRELOAD_UPLOADS=2 can be hit. The explanation fits the code and the pictures, a run has to show it.
+ Off by default. Not run yet.
+diff --git a/include/rex/perf/frame_events.h b/include/rex/perf/frame_events.h
+index 7ba4d67..154d3fb 100644
+--- a/include/rex/perf/frame_events.h
++++ b/include/rex/perf/frame_events.h
+@@ -159,6 +159,10 @@ REX_API void OcclusionReturnGap(i64 gap_us);
+ REX_API void OcclusionHoldVisible(i64 hold_us);
+ /** Graphics side: a frame was presented. FrameTimeUs: the mean time of the last eight or so. */
+ REX_API void NoteFramePresented();
++/** SDK 0305. Kernel: the title has asked for a swap, so all it had to write for that frame is written.
++ *  Graphics side: how many it has asked for. */
++REX_API void NoteTitleSwap();
++REX_API u32 TitleSwaps();
+ REX_API u32 FrameTimeUs();
+ /** Title: whether it lets occlusion results hide objects at the moment (a title may only do so
+  *  while the frame rate needs it). OcclusionHidingCounts, for the log: frames presented, those
+diff --git a/src/base/frame_events.cpp b/src/base/frame_events.cpp
+index 329a3cc..c8536b6 100644
+--- a/src/base/frame_events.cpp
++++ b/src/base/frame_events.cpp
+@@ -774,6 +774,12 @@ std::atomic<bool> g_occlusion_hiding{false};
+ std::atomic<u32> g_frames_total{0}, g_frames_hiding{0}, g_hiding_switches{0};
+ }  // namespace
+ 
++namespace {
++std::atomic<u32> g_title_swaps{0};
++}  // namespace
++void NoteTitleSwap() { g_title_swaps.fetch_add(1, std::memory_order_release); }
++u32 TitleSwaps() { return g_title_swaps.load(std::memory_order_acquire); }
++
+ void NoteFramePresented() {
+   static std::chrono::steady_clock::time_point last{};
+   const auto now = std::chrono::steady_clock::now();
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_video.cpp b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+index a8dcc2f..13c3999 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_video.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include <rex/kernel/types/memory.h>
+ #include <rex/memory/mapped_ptr.h>
++#include <rex/perf/frame_events.h>
+ #include <rex/title.h>
+ #include <rex/xenos/texture.h>
+ #include <rex/xenos/register.h>
+@@ -432,6 +433,7 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]]
+   for (u32 i = offset; i < 64; i++) {
+     dwords[i] = xenos::BuildPacketType2();
+   }
++  rex::perf::NoteTitleSwap();  // SDK 0305
+ }
+ 
+ void RegisterVideoExports(ModuleObject& module, TitleRuntime& runtime) {
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+index 27e0a24..ba3150d 100644
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -119,6 +119,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    */
+   void EnCountUploads() { en_page_upload_.assign(num_system_page_flags_ * 64, 0); }
+   u64 EnUploadNumber() const { return en_upload_number_; }
++  /** SDK 0305: a swap of the title was executed. */
++  void EnSwapExecuted() { ++en_swaps_executed_; }
+   u64 EnNewestUpload(u32 start, u32 length) const {
+     if (en_page_upload_.empty()) return UINT64_MAX;  // not counted: never the same
+     u64 newest = 0;
+@@ -203,6 +205,7 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   std::vector<u64> system_page_flags_valid_and_gpu_written_;
+   std::vector<u64> en_page_upload_;  // SDK 0304, empty unless asked for
+   u64 en_upload_number_ = 0;
++  u32 en_swaps_executed_ = 0;  // SDK 0305
+   u32 num_system_page_flags_ = 0;
+ 
+   struct GlobalWatch {
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index 67d6a36..fd0399c 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/bit.h>
++#include <rex/perf/frame_events.h>
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
+ #include "gpu/xenos/shared_memory.h"
+@@ -517,6 +518,30 @@ bool EnHoldFromOpen() {
+   }();
+   return on;
+ }
++// SDK 0305, EN_HOLD_WHOLE=1 (log: only counted). The hold takes it that a frame is written in full when
++// its first draw is executed. A title sends its commands in pieces, and when it is the slower side (after a
++// load, in a busy cutscene) the first pieces are drawn while it still writes the end of the frame: screen
++// quads, their colours, text. Those pages held older data from the ring, so for a frame the screen was
++// stray triangles and wrong colours. Now nothing is held until the title has asked for this frame's swap;
++// what is valid then is held for the rest of the frame, as before.
++int EnHoldWhole() {
++  static const int mode = [] {
++    const char* value = std::getenv("EN_HOLD_WHOLE");
++    const int m = !value ? 0 : !std::strcmp(value, "log") ? 1 : value[0] == '1' ? 2 : 0;
++    if (m) REXGPU_INFO("EN hold whole: {}", m == 2 ? "on" : "counting only");
++    return m;
++  }();
++  return mode;
++}
++struct EnPartFrame {
++  bool part = false;       // the frame was opened before the title had finished it
++  bool finished = false;   // and the title has finished it since
++  std::vector<u64> open;   // valid when it was opened
++  std::vector<u64> later;  // of those, written between then and the title's swap
++  u64 frames = 0, part_frames = 0, frames_old = 0, pages_old = 0;
++  bool counted = false;
++};
++EnPartFrame en_part;
+ bool EnUploadLogOn() {
+   static const bool on = [] {
+     const char* value = std::getenv("EN_UPLOAD_LOG");
+@@ -639,6 +664,16 @@ void SharedMemory::PreloadWrittenPages() {
+     for (u32 page : en_not_held) {
+       (*en_frame_valid)[page >> 6] &= ~(static_cast<u64>(1) << (page & 63));
+     }
++    if (EnHoldWhole()) {  // SDK 0305
++      ++en_part.frames;
++      en_part.part = static_cast<i32>(rex::perf::TitleSwaps() - en_swaps_executed_) <= 0;
++      en_part.finished = en_part.counted = false;
++      if (en_part.part) {
++        ++en_part.part_frames;
++        en_part.open = *en_frame_valid;
++        if (EnHoldWhole() == 2) std::fill(en_frame_valid->begin(), en_frame_valid->end(), u64(0));
++      }
++    }
+   }
+   ++en_preload_frames;
+   const auto now = std::chrono::steady_clock::now();
+@@ -650,6 +685,12 @@ void SharedMemory::PreloadWrittenPages() {
+     REXGPU_INFO("EN preload check 5 s: {} preloaded pages checked at their first draw, {} had been "
+                 "written without notice and were uploaded again (first at {:08X})",
+                 en_verify_compared, en_verify_stale, en_verify_first_stale);
++    if (EnHoldWhole()) {  // SDK 0305
++      REXGPU_INFO("EN hold whole 5 s: {} of {} frames begun before the title had finished them; in {} of them "
++                  "{} page requests {} older data", en_part.part_frames, en_part.frames, en_part.frames_old,
++                  en_part.pages_old, EnHoldWhole() == 2 ? "would have got" : "got");
++      en_part.frames = en_part.part_frames = en_part.frames_old = en_part.pages_old = 0;
++    }
+     en_verify_compared = en_verify_stale = 0;
+     en_preload_pages = en_preload_frames = en_held_pages = 0;
+   }
+@@ -882,6 +923,15 @@ bool SharedMemory::RequestNormalizedRanges(std::span<const std::pair<u32, u32>>
+   };
+   {
+     auto lock = AcquireLock();
++    if (en_part.part && !en_part.finished && en_frame_valid &&
++        static_cast<i32>(rex::perf::TitleSwaps() - en_swaps_executed_) > 0) {  // SDK 0305
++      en_part.finished = true;
++      en_part.later = en_part.open;
++      for (size_t i = 0; i < en_part.later.size(); ++i) en_part.later[i] &= ~system_page_flags_valid_[i];
++      if (EnHoldWhole() == 2) {
++        std::copy(system_page_flags_valid_.begin(), system_page_flags_valid_.end(), en_frame_valid->begin());
++      }
++    }
+     for (const std::pair<u32, u32>& range : merged_ranges) {
+       u32 page_first = range.first >> page_size_log2_;
+       u32 page_last = (range.first + range.second - 1) >> page_size_log2_;
+@@ -891,6 +941,18 @@ bool SharedMemory::RequestNormalizedRanges(std::span<const std::pair<u32, u32>>
+       for (u32 i = block_first; i <= block_last; ++i) {
+         u64 block_valid = system_page_flags_valid_[i];
+         if (en_frame_valid && en_hold_this_request) {
++          if (en_part.part) {  // SDK 0305: held, or it would be, though written for this frame
++            u64 old = (en_part.finished ? en_part.later[i] : en_part.open[i]) & ~block_valid;
++            if (i == block_first) old &= ~((static_cast<u64>(1) << (page_first & 63)) - 1);
++            if (i == block_last && (page_last & 63) != 63) {
++              old &= (static_cast<u64>(1) << ((page_last & 63) + 1)) - 1;
++            }
++            if (old) {
++              en_part.pages_old += static_cast<u64>(std::popcount(old));
++              en_part.frames_old += !en_part.counted;
++              en_part.counted = true;
++            }
++          }
+           // EN_PRELOAD_UPLOADS=2: valid when the frame opened counts as valid for the frame.
+           const u64 held = (*en_frame_valid)[i] & ~block_valid;
+           if (held) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 24bda83..b90716e 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3887,6 +3887,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   REX_PROFILE_SCOPE("gpu");
+   rex::perf::NoteFramePresented();
+   g_en_frames_shown.fetch_add(1, std::memory_order_release);  // SDK 0302
++  if (shared_memory_) shared_memory_->EnSwapExecuted();       // SDK 0305
+   rex::perf::EventTimer swap_timer(rex::perf::GetFrameEvents().swap_us,
+                                    rex::perf::GetFrameEvents().swaps);
+   vertex_buffers_in_sync_[0] = 0;

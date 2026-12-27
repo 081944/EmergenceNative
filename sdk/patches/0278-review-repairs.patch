@@ -1,0 +1,138 @@
+Subject: Repairs after a review of the Mali patches
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0277)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: found by a static review of 0224 to 0274 and checked in the code.
+ - The barrier after a resolve named the shader's reads but not its writes. EN_SHMEM_BARRIER=1 names both;
+   EN_ARM=1 now sets it on any Mali. Other chips keep the old form.
+ - A compute form of an export that failed to build is tried twice more, and never without its module.
+ - ARM's own driver is recognised from Vulkan 1.1 on, not only from 1.2.
+ - At most 1,000 instead of 2,000 pipelines with formats built in (EN_FAST_PIXELS bit 64).
+ No switch, every device: the last shaders and pipelines of a burst are flushed to the stored lists at once
+ instead of at the next write; a driver cache file that could not be written is not counted as saved, and
+ pipelines other threads add during a save no longer cut the data short.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 8529760..2c6130d 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -356,7 +356,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+   if (const char* const en_arm = std::getenv("EN_ARM");
+       en_arm && en_arm[0] == '1' && with_gpu_emulation && properties.vendorID == 0x13B5) {
+     bool own_driver = false;
+-    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0) &&
++    // SDK 0278: from 1.1 on, where the query is core; a driver that does not know the structure leaves
++    // the ID at 0.
++    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0) &&
+         ifn.vkGetPhysicalDeviceProperties2) {
+       VkPhysicalDeviceDriverProperties driver = {};
+       driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+@@ -374,7 +376,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     static constexpr EnDefault kDefaults[] = {
+         {"EN_EXPORT_IN_COMPUTE", "1", false}, {"EN_INDEX_SWAP", "1", false},
+         {"EN_START_SHADERS", "1", false},     {"EN_2X_DEPTH_SLOPE", "50", false},
+-        {"EN_ARM_DRIVER_CHECK", "1", true},
++        {"EN_SHMEM_BARRIER", "1", false},     {"EN_ARM_DRIVER_CHECK", "1", true},
+         {"EN_FAST_PIXELS", "75", true},       {"EN_VERTEX_WAITS", "narrow", true},
+         {"EN_PRELOAD_HOLD", "open", true},    {"EN_SAVE_CACHE", "1", true}};
+     std::string en_line;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index aca3c2d..3cdfc14 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1125,6 +1125,8 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+   if (size == driver_pipeline_cache_saved_size_) {
+     return;  // nothing new since the file was read or written
+   }
++  // SDK 0278: room for what other threads add between the two calls.
++  size += size / 16 + (size_t(1) << 20);
+   std::vector<char> data(size);
+   const auto en_save_start = std::chrono::steady_clock::now();  // SDK 0272
+   const VkResult result = dfn.vkGetPipelineCacheData(vulkan_device->GetDevice(),
+@@ -1136,17 +1138,24 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+   // Written beside the final name and renamed, so a kill half way never leaves a cut file.
+   std::filesystem::path temporary = driver_pipeline_cache_path_;
+   temporary += ".tmp";
++  bool saved = false;  // SDK 0278: only a file that is in place counts as saved
+   if (std::FILE* file = std::fopen(rex::string::PathToUTF8(temporary).c_str(), "wb")) {
+-    const bool written = std::fwrite(data.data(), 1, size, file) == size;
+-    std::fclose(file);
++    bool written = std::fwrite(data.data(), 1, size, file) == size;
++    written = std::fclose(file) == 0 && written;
+     std::error_code error;
+     if (written) {
+       std::filesystem::rename(temporary, driver_pipeline_cache_path_, error);
++      saved = !error;
+     }
+-    if (!written || error) {
++    if (!saved) {
+       std::filesystem::remove(temporary, error);
+     }
+   }
++  if (!saved) {
++    driver_pipeline_cache_new_.fetch_add(1, std::memory_order_relaxed);  // the next save tries again
++    REXGPU_WARN("Driver pipeline cache: {} bytes could not be written", size);
++    return;
++  }
+   driver_pipeline_cache_saved_size_ = size;
+   const auto en_ms = [](auto from, auto to) {
+     return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+@@ -2177,13 +2186,15 @@ VkPipeline VulkanPipelineCache::GetMemExportComputePipeline(
+       vertex_shader.GetDynamicAddressableRegisterCount(
+           register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_num_reg),
+       Shader::HostVertexShaderType::kMemExportCompute);
+-  auto [it, is_new] = memexport_compute_pipelines_.try_emplace(
+-      std::make_pair(vertex_shader.GetUcodeDataHash(), modification));
++  const auto it = memexport_compute_pipelines_.try_emplace(
++      std::make_pair(vertex_shader.GetUcodeDataHash(), modification)).first;
+   MemExportCompute& entry = it->second;
+   pipeline_layout_out = entry.pipeline_layout;
+-  if (!is_new) {
++  // SDK 0278: a failure is tried again twice, it may have been a moment without memory.
++  if (entry.pipeline != VK_NULL_HANDLE || entry.attempts >= 3) {
+     return entry.pipeline;
+   }
++  ++entry.attempts;
+   auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
+       vertex_shader.GetOrCreateTranslation(modification));
+   if (!TranslateShaders(translation, nullptr)) {
+@@ -2202,6 +2213,9 @@ VkPipeline VulkanPipelineCache::GetMemExportComputePipeline(
+   create_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+   create_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+   create_info.stage.module = translation->GetOrCreateShaderModule();
++  if (create_info.stage.module == VK_NULL_HANDLE) {
++    return VK_NULL_HANDLE;
++  }
+   create_info.stage.pName = "main";
+   create_info.layout = entry.pipeline_layout->GetPipelineLayout();
+   create_info.basePipelineIndex = -1;
+@@ -2558,7 +2572,7 @@ VkPipeline VulkanPipelineCache::EnSelectFormatPipeline(VkPipeline pipeline,
+   // A combination seen in a few draws only is not worth a pipeline.
+   constexpr u32 kDrawsBeforeRequest = 16;
+   constexpr size_t kMaxPerPipeline = 8;
+-  constexpr u32 kMaxPipelines = 2000;
++  constexpr u32 kMaxPipelines = 1000;  // SDK 0278, was 2000; at most 400 seen in one run
+   static u64 draws = 0, draws_built_in = 0, draws_plain = 0, draws_gamma = 0;
+   static auto logged_at = std::chrono::steady_clock::now();
+   ++draws;
+@@ -6234,6 +6248,9 @@ void VulkanPipelineCache::StorageWriteThread() {
+         flush_pipelines = true;
+       }
+       if (!shader && !write_pipeline) {
++        if (flush_shaders || flush_pipelines) {
++          continue;  // SDK 0278: first the flush just taken, it waited for the next write before
++        }
+         storage_.write_request_cond.wait(lock);
+         continue;
+       }
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index 33aabfe..e9ca260 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -635,6 +635,7 @@ class VulkanPipelineCache {
+   struct MemExportCompute {
+     VkPipeline pipeline = VK_NULL_HANDLE;
+     const IPipelineLayoutProvider* pipeline_layout = nullptr;
++    u32 attempts = 0;  // SDK 0278
+   };
+   std::map<std::pair<u64, u64>, MemExportCompute> memexport_compute_pipelines_;
+ 

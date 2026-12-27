@@ -558,7 +558,7 @@ final class Reports {
                 sendPlayerReport(more, null);
                 //noinspection ResultOfMethodCallIgnored
                 PlayerReport.traceFile(app, crashId).delete();
-            } catch (JSONException | RuntimeException e) { Journal.note("crash attachments not made", String.valueOf(e)); }
+            } catch (JSONException | RuntimeException e) { Journal.note("crash attachments not made", e.getClass().getSimpleName()); }
         }, "crash-attachments").start();
     }
 

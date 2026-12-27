@@ -31,6 +31,10 @@ usage: gow1_gate_thor.py [--snapshot NAME] [--areas outdoor,indoor,cutscene,figh
                          [--runs a,a4,b] [--also area=mode,...] [--seconds 90] [--roomover-seconds 240]
                          [--prime 37] [--min-battery 25] [--dry]
 """
+# RETIRED 2026-12-25 (director's rule after a player's session was lost on a handheld). It works through thor_sweep.py (see there), and at the end it writes an en_args.txt back.
+# Do not switch it back on: a new sweep has to follow the guards of tools/gow1_thor.py and never touch a save.
+raise SystemExit("gow1_gate_thor.py is retired and does nothing: it is not safe for a handheld its owner plays on. See the top of the file.")
+
 import argparse
 import re
 import subprocess

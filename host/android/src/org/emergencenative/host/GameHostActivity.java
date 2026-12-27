@@ -180,21 +180,46 @@ public class GameHostActivity extends SDLActivity {
         return null;
     }
 
-    // Extra engine options for one start: the "en_args" extra, else <files>/en_args.txt.
+    // Extra engine options for one start: the "en_args" extra, else <files>/en_args.txt. Read once per start and kept.
+    //
+    // "--en.once=1" in the file: the file is removed as soon as it has been read, so it cannot outlive the start it
+    // was written for. A test's options file left on a handheld changed what the owner's own next start did: his
+    // campaign session went into a test copy of the user folder and was lost (2026-12-25). Tests should always pass
+    // it. A small marker (en_args.used) stays so the session report can still say the start had test options; the
+    // next start without options removes it.
+    private String testOptionsRead;
+    private boolean testOptionsKnown;
+
     private String testOptions() {
+        if (testOptionsKnown) {
+            return testOptionsRead;
+        }
         String options = extra("en_args");
         if (options != null || files == null) {
-            return options;
+            return options;   // not kept: the folders may not be known yet, and the extra costs nothing to read again
         }
+        testOptionsKnown = true;
         File file = new File(files, "en_args.txt");
+        File used = new File(files, "en_args.used");
         if (!file.isFile()) {
+            used.delete();
             return null;
         }
         try {
-            return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
+            testOptionsRead = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
         } catch (IOException e) {
             return null;
         }
+        if (java.util.Arrays.asList(testOptionsRead.split("\\s+")).contains("--en.once=1")) {
+            boolean gone = file.delete();
+            try {
+                Files.write(used.toPath(), "1".getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) { }
+            android.util.Log.i(TAG, "test options: read once, file " + (gone ? "removed" : "COULD NOT BE REMOVED"));
+        } else {
+            used.delete();
+        }
+        return testOptionsRead;
     }
 
     /** Per game: the switch that brings back the game's own motion blur in cutscenes only (each game session's). */
@@ -448,7 +473,7 @@ public class GameHostActivity extends SDLActivity {
             for (String token : options.trim().split("\\s+")) {
                 if (token.startsWith("--") && !token.startsWith("--en.driver=") && !token.startsWith("--en.env=")
                         && !token.startsWith("--en.sustained=") && !token.startsWith("--en.render_scale=")
-                        && !token.startsWith("--en.keyboard=")) {
+                        && !token.startsWith("--en.keyboard=") && !token.startsWith("--en.once=")) {
                     args.add(token);
                 }
             }
@@ -574,7 +599,7 @@ public class GameHostActivity extends SDLActivity {
             // Android ends a held stick with a cancel, which SDL ignores: the game kept walking, turning or firing
             // until the pad was touched again. Before super: SDL drops input once it knows the focus is gone.
             android.util.Log.i(TAG, "The game's window lost the controller" + (sessionPanelOpen ? " (session panel)" : ""));
-            letGoOfSelect();
+            letGoOfQuickKeys();
             try { org.libsdl.app.SDLControllerManager.releaseAll(); } catch (RuntimeException | LinkageError e) {
                 android.util.Log.w(TAG, "held input not released: " + e);
             }
@@ -651,7 +676,7 @@ public class GameHostActivity extends SDLActivity {
         if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && loggedKeys.add(code)) {
             // Once per key code: what this device's buttons deliver.
             android.util.Log.i(TAG, "key " + android.view.KeyEvent.keyCodeToString(code) + " (" + code
-                + ") source 0x" + Integer.toHexString(event.getSource())
+                + ") scan " + event.getScanCode() + " source 0x" + Integer.toHexString(event.getSource())
                 + " device " + (event.getDevice() != null ? event.getDevice().getName() : "?"));
         }
         if (code == android.view.KeyEvent.KEYCODE_BUTTON_MODE || code == android.view.KeyEvent.KEYCODE_BACK) {
@@ -660,89 +685,88 @@ public class GameHostActivity extends SDLActivity {
             }
             return true;  // never passed on: Back must not close the game by itself
         }
-        // Quick keys (owner, 2026-12-04): hold Select, then the right stick up/down for brightness or the right/left
-        // bumper for volume up/down. Select is held back from the game while it is down; released without a quick
-        // key, the game gets the press then (a tap of Select still works, a moment later). The game polls the pad once a
-        // frame and the input layer keeps no latch, so a passed-on tap is held down for SELECT_TAP_MS; a hold with no
-        // quick key reaches the game after SELECT_HOLD_MS ("press Select to begin wave", hold Back for the scoreboard).
-        if (code == android.view.KeyEvent.KEYCODE_BUTTON_SELECT) {
-            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
-                if (event.getRepeatCount() == 0) {
-                    flushSelectUp();
-                    selectHeld = true; selectChord = false; selectPassed = false; selectDown = event;
-                    selectHandler.postDelayed(passSelect, SELECT_HOLD_MS);
-                }
-                return true;
-            }
-            if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
-                selectHeld = false;
-                selectHandler.removeCallbacks(passSelect);
-                if (selectPassed) {
-                    super.dispatchKeyEvent(event);
-                } else if (!selectChord && selectDown != null) {
-                    super.dispatchKeyEvent(selectDown);
-                    selectUp = event;
-                    selectHandler.postDelayed(sendSelectUp, SELECT_TAP_MS);
-                }
-                selectPassed = false;
-                selectDown = null;
-                return true;
-            }
-        }
-        // Volume on the bumpers (owner, 2026-12-04): right bumper up, left down. Brightness is on the right stick.
-        if (selectHeld && (code == android.view.KeyEvent.KEYCODE_BUTTON_R1 || code == android.view.KeyEvent.KEYCODE_BUTTON_L1)) {
-            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) quick.volume(code == android.view.KeyEvent.KEYCODE_BUTTON_R1 ? 1 : -1);
-            selectChord = true;
-            return true;
+        // Quick keys (owner, 2026-12-04; any buttons since 2026-12-26): QuickChord decides what the game may see.
+        boolean down = event.getAction() == android.view.KeyEvent.ACTION_DOWN;
+        if (down || event.getAction() == android.view.KeyEvent.ACTION_UP) {
+            boolean held = chord().held();
+            boolean taken = chord().key(event, QuickPad.id(event), down, event.getRepeatCount());
+            if (held && !chord().held()) catchUpWithSticks();
+            if (taken) return true;
         }
         return super.dispatchKeyEvent(event);
     }
 
-    private static final long SELECT_TAP_MS = 120, SELECT_HOLD_MS = 300;
-    private boolean selectHeld, selectChord, selectPassed;
-    private android.view.KeyEvent selectDown, selectUp;
-    private final android.os.Handler selectHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable passSelect = new Runnable() {
-        @Override public void run() {
-            if (selectHeld && !selectChord && selectDown != null) {
-                GameHostActivity.super.dispatchKeyEvent(selectDown);
-                selectPassed = true;
-            }
-        }
-    };
-    private final Runnable sendSelectUp = new Runnable() {
-        @Override public void run() {
-            android.view.KeyEvent up = selectUp;
-            selectUp = null;
-            if (up != null) GameHostActivity.super.dispatchKeyEvent(up);
-        }
-    };
-
-    /** A pending tap release goes out now (a new Select press, or the activity pausing). */
-    private void flushSelectUp() {
-        selectHandler.removeCallbacks(sendSelectUp);
-        sendSelectUp.run();
-    }
     private final QuickKeys quick = new QuickKeys(this);
-    private long stickStepAt;
+    private final android.os.Handler chordHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private QuickChord<android.view.KeyEvent> chord;
 
-    /** While Select is held: the right stick's up/down steps the brightness (the bumpers do volume, as keys). */
+    /** The player's quick keys, from the launcher (Settings > In game > Quick keys); the standard ones without it. */
+    private QuickChord<android.view.KeyEvent> chord() {
+        if (chord != null) return chord;
+        final QuickBinds binds = QuickBinds.parse(extra(QuickBinds.EXTRA));
+        android.util.Log.i(TAG, "Quick keys " + binds + (binds.isStandard() ? " (standard)" : ""));
+        final Runnable[] later = new Runnable[3];
+        chord = new QuickChord<android.view.KeyEvent>(binds, new QuickChord.Host<android.view.KeyEvent>() {
+            @Override public void send(android.view.KeyEvent event, boolean down) {
+                int want = down ? android.view.KeyEvent.ACTION_DOWN : android.view.KeyEvent.ACTION_UP;
+                GameHostActivity.super.dispatchKeyEvent(event.getAction() == want ? event : android.view.KeyEvent.changeAction(event, want));
+            }
+            @Override public void step(int role) {
+                if (role == QuickBinds.BRIGHT_UP || role == QuickBinds.BRIGHT_DOWN) quick.brightness(role == QuickBinds.BRIGHT_UP ? 1 : -1);
+                else quick.volume(role == QuickBinds.VOLUME_UP ? 1 : -1);
+            }
+            @Override public void after(int what, long ms) { chordHandler.postDelayed(later[what], ms); }
+            @Override public void cancel(int what) { chordHandler.removeCallbacks(later[what]); }
+        });
+        for (int i = 0; i < later.length; i++) {
+            final int what = i;
+            later[i] = new Runnable() { @Override public void run() { chord.later(what); } };
+        }
+        return chord;
+    }
+
+    /** Per pad: what is pushed on it, and its last event the game was not given. */
+    private final android.util.SparseIntArray padPushes = new android.util.SparseIntArray();
+    private final android.util.SparseArray<android.view.MotionEvent> padWaiting = new android.util.SparseArray<android.view.MotionEvent>();
+
+    /** While the held key is down nothing from the sticks, D-pad or triggers reaches the game; a push that is a quick key steps. */
     @Override
     public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
         if (touch != null && TouchControls.used(event)) touch.controller(event.getDeviceId());
-        if (!selectHeld || (event.getSource() & android.view.InputDevice.SOURCE_JOYSTICK) != android.view.InputDevice.SOURCE_JOYSTICK) {
-            boolean taken = super.dispatchGenericMotionEvent(event);
-            if (gyro != null) gyro.afterMotion(event);
-            return taken;
+        if (!QuickPad.isStick(event)) return motionToGame(event);
+        int pad = event.getDeviceId(), all = 0;
+        padPushes.put(pad, QuickPad.pushed(event, padPushes.get(pad)));
+        for (int i = 0; i < padPushes.size(); i++) all |= padPushes.valueAt(i);
+        if (chord().motion(all)) {
+            android.view.MotionEvent old = padWaiting.get(pad);
+            if (old != null) old.recycle();
+            padWaiting.put(pad, android.view.MotionEvent.obtain(event));
+            return true;
         }
-        long now = android.os.SystemClock.uptimeMillis();
-        float stick = event.getAxisValue(android.view.MotionEvent.AXIS_RZ);   // right stick, vertical (down positive)
-        if (Math.abs(stick) > 0.6f && now - stickStepAt > 220) {
-            quick.brightness(stick < 0 ? 1 : -1);
-            stickStepAt = now;
-            selectChord = true;
+        int ours = chord().ourPushes();
+        if (ours == 0) return motionToGame(event);
+        // The held key was let go first and a quick key is still pushed: the game sees that one at rest.
+        android.view.MotionEvent rested = QuickPad.without(event, ours);
+        boolean taken = motionToGame(rested);
+        rested.recycle();
+        return taken;
+    }
+
+    private boolean motionToGame(android.view.MotionEvent event) {
+        boolean taken = super.dispatchGenericMotionEvent(event);
+        if (gyro != null) gyro.afterMotion(event);
+        return taken;
+    }
+
+    /** The held key was let go: the game learns where the sticks are now. One let go meanwhile stayed pushed for it. */
+    private void catchUpWithSticks() {
+        for (int i = 0; i < padWaiting.size(); i++) {
+            android.view.MotionEvent event = padWaiting.valueAt(i), rested = QuickPad.without(event, chord().ourPushes());
+            motionToGame(rested);
+            rested.recycle();
+            event.recycle();
         }
-        return true;   // nothing reaches the game while Select is held
+        padWaiting.clear();
     }
 
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
@@ -1432,19 +1456,17 @@ public class GameHostActivity extends SDLActivity {
         if (touch != null) touch.resume(false);
         // Away from the game (Home, another app, screen off): the loading music stops with it, not in the background.
         endLoadingMusic(true);
-        letGoOfSelect();
+        letGoOfQuickKeys();
         if (gyro != null) gyro.stop();
         super.onPause();
     }
 
-    /** Select must not stay down in the game while the player is away. */
-    private void letGoOfSelect() {
-        selectHandler.removeCallbacks(passSelect);
-        flushSelectUp();
-        if (selectPassed && selectDown != null) {
-            super.dispatchKeyEvent(android.view.KeyEvent.changeAction(selectDown, android.view.KeyEvent.ACTION_UP));
-        }
-        selectHeld = false; selectPassed = false; selectDown = null;
+    /** The quick keys' held key must not stay down in the game while the player is away. */
+    private void letGoOfQuickKeys() {
+        if (chord != null) chord.reset();
+        padPushes.clear();
+        for (int i = 0; i < padWaiting.size(); i++) padWaiting.valueAt(i).recycle();
+        padWaiting.clear();
     }
 
     /**

@@ -62,6 +62,7 @@ public final class SelfUpdate extends BroadcastReceiver {
             }
             return null;
         } catch (IOException | PackageManager.NameNotFoundException | RuntimeException e) {
+            Journal.note("launcher download failed", e.getClass().getSimpleName());
             return e.getMessage() == null ? T.t("The update could not be downloaded.") : e.getMessage();
         }
     }
@@ -107,6 +108,7 @@ public final class SelfUpdate extends BroadcastReceiver {
             Journal.note("launcher update", "handed to Android: " + version + (silent(c) ? " (no question)" : ""));
             return null;
         } catch (IOException | RuntimeException e) {
+            Journal.note("launcher install failed", e.getClass().getSimpleName());
             return e.getMessage() == null ? T.t("The update could not be started.") : e.getMessage();
         }
     }
@@ -124,7 +126,7 @@ public final class SelfUpdate extends BroadcastReceiver {
             Intent ask = in.getParcelableExtra(Intent.EXTRA_INTENT);
             if (ask != null) try { c.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (RuntimeException ignored) {}
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
-            Journal.note("launcher update", "not installed: " + in.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+            Journal.note("launcher update", "not installed: status " + status);
         }
     }
 }

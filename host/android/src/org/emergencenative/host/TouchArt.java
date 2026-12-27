@@ -36,7 +36,7 @@ final class TouchArt {
     // What a button shows. The same button changes icon with what a press will do right now.
     static final int FIRE_HIP = 0, FIRE_AIMED = 1, AIM_OFF = 2, AIM_ON = 3, COVER = 4, ROLL = 5, RUN = 6, USE = 7,
             MELEE = 8, MELEE_ON = 9, RELOAD = 10, EYE = 11, WEAPONS = 12, TACCOM = 13, ZOOM = 14, STICK = 15,
-            GRENADE = 16, PISTOL = 17, RIFLE = 18, SHOTGUN = 19, PAUSE = 20, SCORES = 21, PANEL = 22,
+            GRENADE = 16, PISTOL = 17, RIFLE = 18, SHOTGUN = 19, START = 20, SCORES = 21, PANEL = 22,
             LETTER_A = 23, LETTER_B = 24, LETTER_X = 25, LETTER_Y = 26,   // a menu's button: the pad's letter alone
             TAG_LT = 27, TAG_LB = 28, TAG_RB = 29, TAG_RT = 30,             // a menu's tags: what the pad calls them
             ARROW_UP = 31, ARROW_DOWN = 32, ARROW_LEFT = 33, ARROW_RIGHT = 34;   // a menu's steps (see chevron)
@@ -75,7 +75,7 @@ final class TouchArt {
     // creates nothing and the renderer can keep what it worked out for a shape that never changes.
     private static final int SIGHTS = 0, ROLL_HEAD = 1, RUN_A = 2, RUN_B = 3, USE_ARROW = 4, SPARK_A = 5, SPARK_B = 6,
             SPARK_C = 7, RELOAD_BASE = 8, CROSS_UP = 9, CROSS_DOWN = 10, CROSS_LEFT = 11, CROSS_RIGHT = 12,
-            PISTOL_CUT = 13, RIFLE_CUT = 14, SHOTGUN_CUT = 15, EYE_CUT = 16, ARROW_CUT = 17;
+            PISTOL_CUT = 13, RIFLE_CUT = 14, SHOTGUN_CUT = 15, EYE_CUT = 16, ARROW_CUT = 17, START_CUT = 18;
     private static final float[][] CUT = {
             {-28, 22, -28, -2, -14, -2, -14, 9, 14, 9, 14, -2, 28, -2, 28, 22},
             {9, 0, 32, -3, 24, 20},
@@ -94,7 +94,8 @@ final class TouchArt {
             {-30, -8, 16, -8, 28, -3, 28, 3, -4, 3, -9, 18, -18, 18, -15, 3, -30, 3},
             {-30, -6, 28, -6, 28, 1, -8, 1, -16, 14, -26, 14, -21, 1, -30, 1},
             {-27, 0, -13, -12, 13, -12, 27, 0, 13, 12, -13, 12},
-            {0, -24, 23, 15, -23, 15}};
+            {0, -24, 23, 15, -23, 15},
+            {-10, -15, 15, 0, -10, 15}};
     private final Path[] cut = new Path[CUT.length];
     // the saw's teeth in a row, slid along while it runs; the stick's ring and a tag's outline, kept per size
     // (two rings: the left stick's and the look stick's are different sizes and both may be in one frame)
@@ -331,7 +332,7 @@ final class TouchArt {
         c.restore();
     }
 
-    /** A small stamped tag for the corners (PAUSE, SCORES, PANEL). */
+    /** A small stamped tag for the corners (START, SCORES, PANEL). */
     void tag(Canvas c, float left, float top, float w, float h, int icon, float alpha) {
         Path path = tagPath;
         if (tagW != w || tagH != h) {   // the three are one size unless the player made them otherwise
@@ -626,7 +627,9 @@ final class TouchArt {
                 rect(c, -2, 5, 18, 10);
                 break;
             }
-            case PAUSE: rect(c, -11, -14, -3, 14); rect(c, 3, -14, 11, 14); break;
+            // The pad's own mark for Start, as the games' prompts draw it: the button pauses in play, but at a title
+            // screen it starts, so two pause bars were wrong there (owner, 2026-12-26).
+            case START: poly(c, START_CUT); break;
             case SCORES: rect(c, -16, -13, 16, -8); rect(c, -16, -2.5f, 16, 2.5f); rect(c, -16, 8, 5, 13); break;
             case PANEL: c.drawCircle(-14, 0, 4.5f, ink); c.drawCircle(0, 0, 4.5f, ink); c.drawCircle(14, 0, 4.5f, ink); break;
             case ARROW_UP: case ARROW_DOWN: case ARROW_LEFT: case ARROW_RIGHT: {

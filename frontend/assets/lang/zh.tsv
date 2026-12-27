@@ -233,7 +233,6 @@ A folder named "	你選擇的位置有一個名為「
  folder inside it into content > your profile.	 資料夾複製到模擬器的 content > 個人檔案。
 Demo data	示範資料
 Sections	功能選單
-One app. Your own game files.	用你自己的遊戲檔案，一個應用程式就能玩。
 Details	詳細資料
 Set your name	設定你的名稱
 Player name, 	玩家名稱： 
@@ -429,6 +428,10 @@ This copy of Gears of War 3 is a different pressing or version than this build w
 Not enough free space: the game needs {0} GB and {1} GB is free.	可用空間不足：遊戲需要 {0} GB，目前可用 {1} GB。
 A file changed or could not be read completely while copying: {0}	複製時有檔案發生變動或無法完整讀取：{0}
 A copied file did not read back correctly ({0}). The device's storage may be failing or full. Your original files are unchanged.	無法正確讀回複製的檔案（{0}）。裝置的儲存空間可能已滿或發生故障。你的原始檔案維持不變。
+Some of the game's files are damaged or have been changed (first one found: {0}). Emergence Native needs an unmodified copy of the disc. Make a fresh copy of your disc, then choose it again under Set up.	部分遊戲檔案已損壞或被修改（最先發現的檔案：{0}）。Emergence Native 需要未經修改的光碟副本。請重新製作你自己光碟的副本，再到「安裝設定」重新選取。
+Some files of this copy differ from the disc's own list ({1} in all, the first is {0}). The game may stop or misbehave where they are used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	這份副本有部分檔案與光碟本身的清單不符（共 {1} 個，第一個是 {0}）。遊戲用到這些檔案時可能會停止或出現異常。若要更換，請先移除遊戲（存檔可以保留），再用你自己光碟的新副本重新安裝。
+Files of one or more languages differ from the disc's own list ({1} in all, the first is {0}). The game may stop with a disc error when one of those languages is used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	一種或多種語言的檔案與光碟本身的清單不符（共 {1} 個，第一個是 {0}）。使用其中一種語言時，遊戲可能會因光碟錯誤而停止。若要更換，請先移除遊戲（存檔可以保留），再用你自己光碟的新副本重新安裝。
+Installed, but some files differ	已安裝，但部分檔案不同
 Unknown extra content.	不明的追加內容。
 Install Gears of War 3 first; extra content is added to the installed game.	若要加入你自己的追加內容檔，請先安裝 Gears of War 3。
 That file can no longer be read. Pick it again.	已無法讀取那個檔案。請重新選擇。
@@ -708,12 +711,12 @@ Locate and provide your own. The game installs now either way and starts once it
 On: each save is copied a few seconds after the game writes it	開啟：遊戲寫入存檔幾秒後就會複製一份
 Try it out	試試看
 Add to home screen	添加到主屏幕
-An icon that starts this game straight away	一个直接启动此游戏的图标
-This home screen does not take shortcuts from apps. Long-press the Emergence Native icon instead: the installed games are listed there, and most home screens let you drag one out.	此主屏幕不接受应用的快捷方式。请长按 Emergence Native 图标：已安装的游戏会列在那里，大多数主屏幕都可以把它拖出来。
-Start a game from another launcher	从其他启动器启动游戏
-Home-screen icons, and the setting for ES-DE, Daijisho or Beacon	主屏幕图标，以及 ES-DE、Daijisho 或 Beacon 的设置
-Home screen: open a game's page and choose Add to home screen, or long-press the Emergence Native icon and drag a game out.	主屏幕：打开游戏页面并选择“添加到主屏幕”，或长按 Emergence Native 图标并拖出一个游戏。
-Frontends: start org.emergencenative.frontend/.MainActivity with the text extra play set to the game:	前端：启动 org.emergencenative.frontend/.MainActivity，并将文本 extra play 设为对应游戏：
+An icon that starts this game straight away	一個直接啟動此遊戲的圖標
+This home screen does not take shortcuts from apps. Long-press the Emergence Native icon instead: the installed games are listed there, and most home screens let you drag one out.	此主屏幕不接受應用的快捷方式。請長按 Emergence Native 圖標：已安裝的遊戲會列在那裡，大多數主屏幕都可以把它拖出來。
+Start a game from another launcher	從其他啟動器啟動遊戲
+Home-screen icons, and the setting for ES-DE, Daijisho or Beacon	主屏幕圖標，以及 ES-DE、Daijisho 或 Beacon 的設置
+Home screen: open a game's page and choose Add to home screen, or long-press the Emergence Native icon and drag a game out.	主屏幕：打開遊戲頁面並選擇“添加到主屏幕”，或長按 Emergence Native 圖標並拖出一個遊戲。
+Frontends: start org.emergencenative.frontend/.MainActivity with the text extra play set to the game:	前端：啟動 org.emergencenative.frontend/.MainActivity，並將文本 extra play 設為對應遊戲：
 The Xbox 360's processor stored numbers with the most significant byte first. This device does the opposite, so the translated code swaps byte order whenever it touches game memory.	Xbox 360 的處理器以最高有效位元組在前的方式儲存數字。本裝置正好相反，所以翻譯後的程式碼每次存取遊戲記憶體時都要調換位元組順序。
 The Xbox 360 had three processor cores with two threads each: six hardware threads the games were written around.	Xbox 360 有三個處理器核心，每個兩個執行緒：遊戲是圍繞這六個硬體執行緒撰寫的。
 Xenos, the Xbox 360's graphics chip, was the first console GPU with unified shaders: any of its units could run vertex or pixel work.	Xbox 360 的圖形晶片 Xenos 是第一款採用統一著色器的主機 GPU：任何單元都能處理頂點或像素工作。
@@ -1106,7 +1109,7 @@ Rumble 	震動
  effects	 特效
 Overlay on the left	面板在左側
 Lower screen dims	下螢幕變暗
-Quick keys on Select	Select 快捷鍵
+Quick keys on %s	%s 快捷鍵
 No name yet	尚未設定名稱
 Sharing: 	分享： 
 Fix or report	修正或回報
@@ -1162,7 +1165,6 @@ Each controller is its own player. Off: every controller plays as player 1. Used
 What the second screen does during a game	遊戲進行時第二個螢幕的行為
 Goes black	全黑
 Hold Select in a game: right stick for brightness, bumpers for volume	遊戲中按住 Select：右搖桿調整亮度，肩鍵調整音量
-In a game, hold Select and push the right stick up or down for brightness, or press the right or left bumper for volume up or down. A short press of Select still goes to the game.	在遊戲中按住 Select，再將右搖桿往上或往下推可調整亮度，按右肩鍵或左肩鍵可調高或調低音量。短按 Select 仍會傳給遊戲。
 Help improve the ports	協助改進移植版
 Anonymous. Everything: a player count, and after you play frame rates, slow moments and your chip. Count only: the player count. No account, no saves, no names.	匿名。全部：玩家人數統計，以及遊玩後的影格率、變慢的時刻和你的晶片。僅人數統計：只有玩家人數統計。不含帳號、存檔或名稱。
 Broken picture, a game closing, slow play: pick one and get a fix	畫面異常、遊戲關閉、執行緩慢：選一項取得解決方法
@@ -1324,31 +1326,41 @@ The stick appears under your left thumb. Drag the right side to look. Flick the 
 In menus, the stick moves, A chooses and B goes back. The tags on the top edge are the session panel, Pause and Scores.	在選單中，搖桿移動，A 選擇，B 返回。上緣的標籤是面板、暫停和計分板。
 Edit touch layout	編輯觸控配置
 To move or resize the controls, open the session panel while playing.	要移動按鈕或調整大小，請在遊玩時開啟面板。
-Frame rate	帧率
-How solid the controls look over the game	控制按钮在游戏画面上的不透明程度
-Bigger is easier to hit; smaller shows more of the game	越大越容易按到；越小能看到更多游戏画面
-How far the view turns as you drag	拖动时视角转动的幅度
-How it plays	玩法说明
+Frame rate	幀率
+How solid the controls look over the game	控制按鈕在遊戲畫面上的不透明程度
+Bigger is easier to hit; smaller shows more of the game	越大越容易按到；越小能看到更多遊戲畫面
+How far the view turns as you drag	拖動時視角轉動的幅度
+How it plays	玩法說明
 Reset?	重置？
-Your screen is set to 60 Hz in the device's settings. Switch it to 120 Hz there, or 40 will look uneven.	设备设置中屏幕为 60 Hz。请在那里切换到 120 Hz，否则 40 会显得不流畅。
-Horde bot teammates	持久战机器人队友
-Fills your Horde squad to five with the game's own bots, on your team. They fight, and the wave goes on while any of them lives. Used from the next start	用游戏自带的机器人把你的持久战小队补满五人，加入你的队伍。它们会战斗，只要还有一个活着，这一波就继续。下次启动时生效
-Fill the Squad	补满小队
-Turn on Horde bot teammates	开启持久战机器人队友
-New, and only in Emergence Native: bot teammates in Horde. The original games never had them. Gears of War 2 and 3 can now fill your squad to five with the games' own bots, fighting on your team.\n\nSwitch it on here, or any time on a game's Details page.	新功能，只在 Emergence Native 中提供：持久战机器人队友。原版游戏从未有过。现在 Gears of War 2 和 3 可以用游戏自带的机器人把你的小队补满五人，与你并肩作战。\n\n在这里开启，或随时在游戏的详情页面开启。
-Stick	摇杆
-Swipe	滑动
-Stick: push your right thumb the way you want to turn, and hold to keep turning. Swipe: the view follows your thumb as it moves	摇杆：把右手拇指推向想转的方向，按住可持续转动。滑动：视角跟随拇指的移动
-Higher turns faster for the same thumb movement	数值越高，同样的拇指移动转得越快
-A stick appears under each thumb: left to move, right to look. Flick the weapons button to change weapon. Tap the left stick twice to click it.	每个拇指下方会出现一个摇杆：左边移动，右边转视角。轻扫武器按钮可切换武器。双击左摇杆相当于按下摇杆。
-In menus only the stick, A, B, X and Y show: the stick moves, A chooses and B goes back. The tags on the top edge are the session panel, Pause and Scores.	在菜单中只显示摇杆和 A、B、X、Y：摇杆移动，A 选择，B 返回。顶部边缘的标签是会话面板、暂停和计分。
-40 is the recommended step up: smoother, more battery, and it needs a 120 Hz screen. 60 is experimental and demanding: only the strongest chips hold it, and the device runs hot. Go back to 30 if anything moves at the wrong speed. Used from the next start	40 是推荐的提升：更流畅、更耗电，并且需要 120 Hz 屏幕。60 为实验性且要求很高：只有最强的芯片能稳住，设备会发热。如果有任何东西速度不对，请改回 30。下次启动时生效
-Touch controls: play without a controller. A stick under each thumb, a smaller set in menus, and they leave the picture in cutscenes. Settings > In game > Touch controls.	触控操作：不用手柄也能玩。每个拇指下各有一个摇杆，菜单中显示精简按钮，过场动画时按钮会从画面上消失。设置 > 游戏中 > 触控操作。
-New, and only in Emergence Native: bot teammates in Horde for Gears of War 2 and 3. Switch it on from a game's Details page.	新功能，只在 Emergence Native 中提供：Gears of War 2 和 3 的持久战机器人队友。在游戏的详情页面开启。
+Your screen is set to 60 Hz in the device's settings. Switch it to 120 Hz there, or 40 will look uneven.	設備設置中屏幕為 60 Hz。請在那裡切換到 120 Hz，否則 40 會顯得不流暢。
+Horde bot teammates	持久戰機器人隊友
+Fills your Horde squad to five with the game's own bots, on your team. They fight, and the wave goes on while any of them lives. Used from the next start	用遊戲自帶的機器人把你的持久戰小隊補滿五人，加入你的隊伍。它們會戰鬥，只要還有一個活著，這一波就繼續。下次啟動時生效
+Fill the Squad	補滿小隊
+Turn on Horde bot teammates	開啟持久戰機器人隊友
+New, and only in Emergence Native: bot teammates in Horde. The original games never had them. Gears of War 2 and 3 can now fill your squad to five with the games' own bots, fighting on your team.\n\nSwitch it on here, or any time on a game's Details page.	新功能，只在 Emergence Native 中提供：持久戰機器人隊友。原版遊戲從未有過。現在 Gears of War 2 和 3 可以用遊戲自帶的機器人把你的小隊補滿五人，與你並肩作戰。\n\n在這裡開啟，或隨時在遊戲的詳情頁面開啟。
+Stick	搖桿
+Swipe	滑動
+Stick: push your right thumb the way you want to turn, and hold to keep turning. Swipe: the view follows your thumb as it moves	搖桿：把右手拇指推向想轉的方向，按住可持續轉動。滑動：視角跟隨拇指的移動
+Higher turns faster for the same thumb movement	數值越高，同樣的拇指移動轉得越快
+A stick appears under each thumb: left to move, right to look. Flick the weapons button to change weapon. Tap the left stick twice to click it.	每個拇指下方會出現一個搖桿：左邊移動，右邊轉視角。輕掃武器按鈕可切換武器。雙擊左搖桿相當於按下搖桿。
+In menus only the stick, A, B, X and Y show: the stick moves, A chooses and B goes back. The tags on the top edge are the session panel, Pause and Scores.	在菜單中只顯示搖桿和 A、B、X、Y：搖桿移動，A 選擇，B 返回。頂部邊緣的標簽是會話面板、暫停和計分。
+40 is the recommended step up: smoother, more battery, and it needs a 120 Hz screen. 60 is experimental and demanding: only the strongest chips hold it, and the device runs hot. Go back to 30 if anything moves at the wrong speed. Used from the next start	40 是推薦的提升：更流暢、更耗電，並且需要 120 Hz 屏幕。60 為實驗性且要求很高：只有最強的芯片能穩住，設備會發熱。如果有任何東西速度不對，請改回 30。下次啟動時生效
+Mali graphics chips can play now. Support is new and ongoing: in our tests a fast tablet runs the games at about 20 to 30 frames per second, and more speed is on the way.	Mali 圖形晶片現在也能遊玩了。支援才剛開始並會持續改進：在我們的測試中，高速平板以每秒約 20 至 30 幀執行遊戲，之後還會更快。
+Gears of War has the 40 and 60 frame rates too, so all four games offer them on their Details page. 60 is demanding and not steady everywhere.	Gears of War 也有 40 和 60 幀率了，四款遊戲現在都能在「詳細資料」頁面選擇。60 要求很高，並非處處都能保持穩定。
+Achievements have a new card: it breaks out of the ground, with a sound of its own.	成就有了全新的卡片：它會破土而出，並帶有專屬音效。
+Choose your own buttons for brightness and volume, back paddles included: Settings > In game > Quick keys.	亮度和音量的按鍵可以自己選擇，背鍵也可以：設定 > 遊戲中 > 快捷鍵。
+Interface size makes the launcher larger or smaller, and tablets are fitted by themselves.	「介面大小」可以放大或縮小啟動器，平板上會自動調整。
+In the Library, Select changes your name. LB and RB now go around at the ends of the menu.	在遊戲庫中按 Select 可更改你的名稱。LB 和 RB 到了選單盡頭會繞回另一端。
+Gears of War: Judgment: lights no longer shine through walls.	Gears of War: Judgment：光線不再穿透牆壁。
+Gears of War 3: flashes of broken picture in cutscenes are fixed, and Horde bots come as different characters.	Gears of War 3：修正了過場動畫中畫面瞬間破損的問題，持久戰機器人也會是不同的角色。
+Touch controls: swipe up to bring them back in a part you can still play, and put the Aim button on either side.	觸控操作：在仍可操作的片段中向上滑動即可叫回按鍵，瞄準鍵也可以放在任一側。
+A game that still needs its title update says so before it starts, and reading your storage no longer holds the launcher up.	仍需要遊戲更新的遊戲會在啟動前告知，讀取儲存空間時啟動器也不再卡住。
+Touch controls: play without a controller. A stick under each thumb, a smaller set in menus, and they leave the picture in cutscenes. Settings > In game > Touch controls.	觸控操作：不用手柄也能玩。每個拇指下各有一個搖桿，菜單中顯示精簡按鈕，過場動畫時按鈕會從畫面上消失。設置 > 遊戲中 > 觸控操作。
+New, and only in Emergence Native: bot teammates in Horde for Gears of War 2 and 3. Switch it on from a game's Details page.	新功能，只在 Emergence Native 中提供：Gears of War 2 和 3 的持久戰機器人隊友。在遊戲的詳情頁面開啟。
 New frame rates for Gears of War 2 and 3 on each game's Details page: 40 is the recommended step up, 60 is experimental and demanding.	Gears of War 2 和 3 新增幀率，可在各遊戲的「詳細資料」頁面選擇：40 是建議的提升，60 為實驗性且要求很高。
-Every game uses much less memory at start, which fixes crashes some devices had within minutes of starting.	所有游戏启动时占用的内存大幅减少，修复了部分设备启动几分钟内崩溃的问题。
-More shaders are prepared ahead from players' own play, so fewer stutters the first time you see something. Each game prepares them once after this update.	根据玩家的实际游玩预先准备了更多着色器，第一次看到新内容时卡顿更少。本次更新后每个游戏会准备一次。
-Save backups to a memory card no longer stop working on some devices.	在部分设备上，存档备份到存储卡不再中途失效。
+Every game uses much less memory at start, which fixes crashes some devices had within minutes of starting.	所有遊戲啟動時占用的內存大幅減少，修復了部分設備啟動幾分鐘內崩潰的問題。
+More shaders are prepared ahead from players' own play, so fewer stutters the first time you see something. Each game prepares them once after this update.	根據玩家的實際遊玩預先準備了更多著色器，第一次看到新內容時卡頓更少。本次更新後每個遊戲會準備一次。
+Save backups to a memory card no longer stop working on some devices.	在部分設備上，存檔備份到存儲卡不再中途失效。
 Our own driver for this chip, Hollow, is an experimental choice under Settings > Graphics driver.	我們為這款晶片自製的驅動程式 Hollow，可在「設定 > 顯示驅動程式」中選用，目前為實驗性質。
 by {0}, built from {1}	由 {0} 製作，以 {1} 為基礎
 by {0}, from the author's own release	由 {0} 製作，取自作者本人的發佈頁
@@ -1365,16 +1377,16 @@ Experimental	實驗性
 The driver built into your device	你裝置內建的驅動程式
 Other drivers for your chip	適用於你晶片的其他驅動程式
 Bot	机器人
-Your Horde squad: you and four bot teammates	你的持久战小队：你和四名机器人队友
+Your Horde squad: you and four bot teammates	你的持久戰小隊：你和四名機器人隊友
 Hold one you ticked yourself to untick it.	長按自行勾選的項目即可取消勾選。
-Swipe to move  ·  Tap to choose	滑动移动  ·  轻触选择
-In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Pause and Scores.	在菜单中整个屏幕都是控制区：滑动移动，轻触选择。B、X、Y 在右边缘，肩键和扳机键在顶部。顶部边缘的标签是会话面板、暂停和计分。
+Swipe to move  ·  Tap to choose	滑動移動  ·  輕觸選擇
+In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Start and Scores.	在菜單中整個屏幕都是控制區：滑動移動，輕觸選擇。B、X、Y 在右邊緣，肩鍵和扳機鍵在頂部。頂部邊緣的標簽是會話面板、Start和計分。
 Added DLC support: the All Fronts Collection for Gears of War 2, and RAAM's Shadow, Horde Command Pack, Versus Booster, Fenix Rising and Forces of Nature for Gears of War 3.	新增 DLC 支持：Gears of War 2 的 All Fronts Collection，以及 Gears of War 3 的 RAAM's Shadow、Horde Command Pack、Versus Booster、Fenix Rising 和 Forces of Nature。
-Your DLC files are found on your storage by themselves and added in one press.	你的 DLC 文件会在存储中自动找到，一键即可添加。
+Your DLC files are found on your storage by themselves and added in one press.	你的 DLC 文件會在存儲中自動找到，一鍵即可添加。
 by {0}	作者：{0}
-for Adreno {0}	适用于 Adreno {0}
-by OxideShift  ·  for Adreno 6xx and 7xx  ·  tuned for these games; some fixes need it	作者：OxideShift  ·  适用于 Adreno 6xx 和 7xx  ·  为这些游戏调校，部分修复需要它
-You are on the recommended driver for this chip: {0}, by {1}.	你正在使用此芯片的推荐驱动：{0}，作者：{1}。
+for Adreno {0}	适用於 Adreno {0}
+by OxideShift  ·  for Adreno 6xx and 7xx  ·  tuned for these games; some fixes need it	作者：OxideShift  ·  適用於 Adreno 6xx 和 7xx  ·  為這些遊戲調校，部分修復需要它
+You are on the recommended driver for this chip: {0}, by {1}.	你正在使用此芯片的推薦驅動：{0}，作者：{1}。
 Look style	视角操作方式
 Japan	日本
 Europe	歐洲
@@ -1394,3 +1406,87 @@ Found on this device. It installs by itself when the one before it is done.	已�
 {0} is installing. Set this one up when it finishes.	{0} 正在安裝。等它完成後再設定這款遊戲。
 {0} is installing. This one is next and starts by itself.	{0} 正在安裝。這款遊戲排在下一個，會自動開始。
 Next in line	下一個安裝
+Known problem on this graphics chip	此顯示晶片的已知問題
+{0} can stop a few seconds after it starts on {1}. We have no fix yet. The device's own graphics driver, under Settings > Graphics driver, may help; that is not confirmed. If the game stops, please send the report.	在 {1} 上，{0} 可能在啟動幾秒後停止。目前尚無修正。到「設定 > 顯示驅動程式」改用裝置本身的顯示驅動程式或許有幫助，但尚未確認。如果遊戲停止，請傳送報告。
+60 is not steady everywhere: heavy cutscenes and some areas can drop to about 40.	60 並非處處穩定：負荷較重的過場動畫和部分區域可能降至約 40。
+Not tested in network play above 30.	高於 30 的設置未在聯網遊戲中測試。
+With anti-aliasing on, a 720p picture did not fit into the Xbox 360's 10 MB of fast video memory. Games drew it in slices.	開啟反鋸齒時，720p 的畫面放不進 Xbox 360 的 10 MB 高速顯示記憶體，遊戲只好把畫面切成幾條來繪製。
+Most shaders for a new area are built while the level loads, before you walk in.	新區域的大多數著色器會在關卡載入時準備好，趕在你走進去之前。
+On many Snapdragon devices, Emergence Native draws through Nexus, our own tuned build of the open-source Turnip driver.	在許多 Snapdragon 裝置上，Emergence Native 透過 Nexus 繪製畫面，這是我們自己調校的開放原始碼 Turnip 驅動程式。
+The original games ran at 30 frames per second. On strong devices you can choose 40 or 60 on each game's Details page.	原版遊戲以每秒 30 格執行。在效能強的裝置上，你可以在每款遊戲的詳細資訊頁面選擇 40 或 60。
+A busy scene can take more than 4,000 separate drawing commands, and the next frame needs them all again.	一個繁忙的場景可能需要超過 4,000 道獨立的繪圖指令，而下一格又要全部重來一次。
+Gears of War 3 alone comes with more than 15,000 shader versions to prepare for your graphics chip.	光是 Gears of War 3 就有超過 15,000 個著色器版本要為你的圖形晶片準備。
+The first game's "Mad World" advert was directed by Joseph Kosinski, who later made Top Gun: Maverick.	第一款遊戲的 "Mad World" 廣告由約瑟夫·柯辛斯基執導，他後來拍了《Top Gun: Maverick》。
+Gears of War began as Unreal Warfare, a larger game built around vehicles. Its enemies were called Geists before they became the Locust.	Gears of War 的前身是 Unreal Warfare，一款以載具為主、規模更大的遊戲。敵人在成為獸族之前叫做 Geist。
+The cover system was inspired by the 2003 game kill.switch, and the camera behind the shoulder by Resident Evil 4.	掩體系統的靈感來自 2003 年的遊戲 kill.switch，越肩視角則來自 Resident Evil 4。
+The roadie run gets its name from the crouched run of stage crews at a concert.	壓低身子的衝刺叫做 roadie run，名稱來自演唱會上彎著腰奔跑的舞台工作人員。
+Epic showed Microsoft how Gears of War would look with only 256 MB of memory. The Xbox 360 shipped with 512 MB.	Epic 讓微軟看了 Gears of War 在只有 256 MB 記憶體時會是什麼樣子。Xbox 360 上市時配備了 512 MB。
+Kevin Riepl wrote the first game's music. Steve Jablonsky scored Gears of War 2, 3 and Judgment.	第一款遊戲的音樂由凱文·里普爾創作，Gears of War 2、3 與 Judgment 則由史蒂夫·賈布隆斯基配樂。
+Horde began in Gears of War 2: up to five players against fifty waves.	Horde 模式始於 Gears of War 2：最多五名玩家對抗五十波敵人。
+John DiMaggio, the voice of Marcus Fenix, is also the voice of Bender in Futurama.	馬庫斯·菲尼克斯的英文配音約翰·迪馬喬，也是《飛出個未來》中班德的聲音。
+Lester Speight, the voice of Cole, was already known as Terry Tate, the "Office Linebacker" of a series of adverts.	科爾的英文配音萊斯特·史佩特，早已因一系列廣告中的 "Office Linebacker" 泰瑞·泰特而出名。
+Michael Gough voices Anthony, Benjamin and Clayton Carmine.	安東尼、班傑明與克萊頓·卡邁恩的英文配音都是麥可·高夫。
+Karen Traviss, who wrote the story of Gears of War 3, also wrote five Gears novels.	撰寫 Gears of War 3 劇情的凱倫·崔維絲，也寫了五本 Gears 小說。
+About a year after Emergence Day, the COG turned the Hammer of Dawn on Sera's own cities to keep them from the Locust.	浮現日之後約一年，COG 用黎明之鎚轟擊賽拉自己的城市，以免落入獸族手中。
+Jacinto stood on a granite plateau the Locust struggled to tunnel through. That made it the COG's last stronghold.	傑辛托坐落在獸族難以挖穿的花崗岩高原上，因此成為 COG 最後的據點。
+Dom's wife Maria left home four years after Emergence Day and vanished. He spent ten years looking for her.	多姆的妻子瑪麗亞在浮現日四年後離家，從此失蹤。他找了她整整十年。
+Myrrah made RAAM Uzil, the Horde's highest general, and demoted Sraak to RAAM's old rank of Vold. RAAM had begun as a Maag, the lowest rank of all.	米拉擢升拉姆為烏吉爾，也就是獸族大軍的最高將領，並將斯拉克降為拉姆原本的沃德階級。拉姆最初只是最低階的馬格（Maag）。
+Major Helena Stroud, Anya's mother, was killed at Aspho Fields.	安雅的母親海倫娜·史特勞德少校，戰死於阿斯佛平原。
+Sergeant Alex Brand joins Delta in the comics. She went to boot camp at eighteen and made sergeant within six months.	艾力克絲·布蘭德中士在漫畫中加入德爾塔小隊。她十八歲進入新兵訓練營，不到六個月就升上中士。
+Sofia Hendrik was a journalist before she joined the army. She was training for the Onyx Guard when the Locust attacked Halvo Bay.	蘇菲亞·亨德里克從軍前是一名記者。獸族襲擊哈爾沃灣時，她正在接受縞瑪瑙衛隊的訓練。
+A day on Sera lasts 26 hours. Years are counted from Emergence Day.	賽拉的一天有 26 小時，年份則從浮現日開始計算。
+On Emergence Day the Locust attacked cities all over Sera. About a quarter of humanity was dead within 26 hours.	浮現日當天，獸族襲擊了賽拉各地的城市。短短 26 小時內，約四分之一的人類喪生。
+The Stranded are survivors who refuse to live under the COG. Many never forgave it for the Hammer of Dawn strikes.	流亡者是不願活在 COG 統治下的倖存者。許多人始終無法原諒黎明之鎚的轟擊。
+COG soldiers are called Gears: each one is a working part of the larger machine.	COG 的士兵被稱為齒輪兵：每個人都是這部大機器中運轉的零件。
+Press reload again as the marker crosses the bright zone for a faster reload and extra damage. Miss it, and the gun jams for a moment.	標記通過亮區時再按一次裝填，裝填更快，傷害也更高。沒按準的話，槍會卡住片刻。
+A grenade thrown into an emergence hole closes it, and no more Locust can climb out.	把手榴彈丟進浮現洞就能將它封住，獸族再也爬不出來。
+The Hammer of Dawn fires from orbit. It works only outdoors, and only while its satellites are overhead.	黎明之鎚從軌道上開火，只能在室外使用，而且衛星必須正好在上空。
+Thirty COG tags are hidden in this game. A red skull and cog painted on a wall means one is close by.	這款遊戲中藏有三十枚 COG 識別牌。牆上畫著紅色的齒輪骷髏，就表示附近有一枚。
+Berserkers are the females of the Locust. They are blind and hunt by sound and smell.	狂暴獸是獸族的雌性。牠們看不見，靠聲音和氣味獵捕。
+At Ephyra, Marcus was sent to destroy a bridge and left to save his father instead. Colonel Hoffman's testimony helped send him to prison.	在艾菲拉，馬庫斯奉命摧毀一座橋，卻離開去救父親。霍夫曼上校的證詞也促成了他入獄。
+Judgment is told as testimony: Kilo Squad is on trial for firing an experimental Lightmass Missile against orders.	《審判》以證詞的形式講述：基洛小隊因違抗命令發射實驗型光質飛彈而受審。
+The Riftworm sank whole cities from below, Ilima among them. Delta stopped it from the inside, by cutting its hearts.	裂隙巨蟲從地底讓整座城市塌陷，伊利馬也在其中。德爾塔小隊從牠體內切斷心臟，才阻止了牠。
+RAAM chose Skorge as his successor. Skorge became Uzil while staying Ketor, leading both the Horde's army and its religion.	拉姆選定史柯吉為繼承人。史柯吉成為烏吉爾，同時仍是凱托爾，一手領導獸族的軍隊與宗教。
+Adam Fenix's device on Azura destroyed Imulsion and the Lambent, and killed Adam, who was infected. The Locust were only sealed in crystal, and 25 years later they returned as the Swarm.	亞當·菲尼克斯在阿祖拉啟動的裝置消滅了伊姆森與螢光獸，也帶走了受到感染的亞當。獸族只是被封在晶體裡，25 年後以「蟲群」之姿捲土重來。
+Queen Myrrah looks entirely human. She first made contact with Adam Fenix about five years before Emergence Day.	獸族女王米拉看起來完全是人類。早在浮現日約五年前，她就首次與亞當·菲尼克斯接觸。
+The Locust left after Azura were sealed in crystal shells the COG could not destroy, so it buried them by the thousands.	阿祖拉之後留下的獸族被封在 COG 無法摧毀的晶體外殼裡，COG 只好將牠們成千上萬地掩埋。
+Anya Stroud became First Minister of the rebuilt COG, and JD Fenix is her son with Marcus. She died when he was about seven.	安雅·史特勞德成為重建後 COG 的首席部長，JD·菲尼克斯是她與馬庫斯的兒子。她在他約七歲時去世。
+Support for this graphics chip is new	對這款圖形晶片的支援才剛開始
+The games can run on {0} now, but slower than on the Snapdragon chips they were built for. Start with Low graphics. Heavy scenes can fall below 30 frames per second, and there can be faults in the picture. If something goes wrong, tell us.	遊戲現在可以在 {0} 上執行，但速度比原本針對的 Snapdragon 晶片慢。請先將畫面品質設為「低」。負荷較重的場景可能低於每秒 30 格，畫面也可能出現問題。如果遇到狀況，請告訴我們。
+The games need a graphics chip from the Adreno or Mali families. This device has {0}; there the picture may stay black, or the game may stop at start.	遊戲需要 Adreno 或 Mali 系列的圖形晶片。這部裝置使用的是 {0}，畫面可能保持全黑，或遊戲在啟動時停止。
+{0} could not start	無法啟動 {0}
+The graphics driver did not start. Choose another one under Settings > Graphics driver and try again. Your game files and saves are fine.	顯示驅動程式沒有啟動。請在「設定 > 顯示驅動程式」選擇另一個，然後再試一次。你的遊戲檔案和存檔都沒有問題。
+With the graphics driver in use, {0} cannot do something the games need. Your game files and saves are fine.	使用目前的顯示驅動程式時，{0} 無法執行遊戲所需的某項功能。你的遊戲檔案和存檔都沒有問題。
+Missing: {0}	缺少：{0}
+Emergence Native is tested on the AYN Thor. Other Snapdragon devices with Adreno graphics should work, some at lower settings. Support for Mali graphics chips is new.	Emergence Native 在 AYN Thor 上測試。其他搭載 Adreno 繪圖晶片的 Snapdragon 裝置應該也能執行，部分需要調低設定。對 Mali 圖形晶片的支援才剛開始。
+Our own graphics drivers take their names from the world of the games: Nexus, for Adreno 6xx and 7xx chips, and Hollow, for the Adreno 830.	我們自己的顯示驅動程式以遊戲世界命名：Nexus 用於 Adreno 6xx 和 7xx 晶片，Hollow 用於 Adreno 830。
+Mali graphics chips are new to Emergence Native. On them the games draw through the graphics driver that came with your device.	Emergence Native 剛開始支援 Mali 圖形晶片。在這些晶片上，遊戲會透過裝置原有的顯示驅動程式繪圖。
+Swipe up for controls	向上滑動顯示按鍵
+Hide controls	隱藏按鍵
+Aim button	瞄準鍵
+Beside Fire, or on the left over the stick, where a controller's left trigger is	在開火鍵旁，或在左側搖桿上方，即手柄左扳機的位置
+Interface size	介面大小
+How large the launcher's cards, menus and words are. Auto fits tablets and large screens by itself	啟動器的卡片、選單與文字大小。「自動」會自行配合平板與大螢幕
+Change volume and brightness without leaving the game: hold %s, then press one of the keys shown here.	不必離開遊戲就能調整音量和亮度：按住 %s，再按這裡顯示的其中一個按鍵。
+Hold button	按住的按鈕
+Brightness up	調高亮度
+Brightness down	調低亮度
+Volume up	調高音量
+Volume down	調低音量
+D-pad	方向鍵
+Button	按鈕
+Hold %s in a game. Brightness: %s. Volume: %s	遊戲中按住 %s。亮度：%s。音量：%s
+Choose your own buttons. Used from the next start of a game.	選擇你自己的按鈕。下次啟動遊戲時生效。
+Keep it pressed, then use one of the four below. A short press on its own still goes to the game	按住它，再使用下面四個之一。單獨短按仍會傳給遊戲
+Back paddles work when your device or controller sends them as buttons of their own. Some have a setting for that. A paddle set to copy another button, such as A, looks the same as that button here.	當裝置或控制器把背鍵當作獨立按鈕傳送時，背鍵就能使用。有些裝置有相關設定。若背鍵設為複製其他按鈕（例如 A），在這裡就和那個按鈕沒有分別。
+Back to standard	恢復標準設定
+Select, the right stick and the bumpers	Select、右搖桿和肩鍵
+Press the button you want	按下你想用的按鈕
+A button or a back paddle.	按鈕或背鍵。
+A button, a back paddle, the D-pad, a trigger or a stick push.	按鈕、背鍵、方向鍵、扳機鍵或推動搖桿。
+Home and Back can't be used. Press another button.	不能使用主畫面鍵和返回鍵。請按其他按鈕。
+This one has to be a button or a back paddle.	這裡必須是按鈕或背鍵。
+That is the hold button. Choose another hold button first.	這是按住的按鈕。請先選擇另一個按住的按鈕。
+%s was in use, so %s is now %s.	%s 已在使用中，所以「%s」現在改為 %s。
+Left paddle	左背鍵
+Right paddle	右背鍵

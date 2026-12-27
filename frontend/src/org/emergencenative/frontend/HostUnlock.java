@@ -19,7 +19,9 @@ public final class HostUnlock {
     /** A card for the host to place over the game. Sets up the shared look (fonts, motion settings) in that process. */
     public static View card(Activity a) {
         Ui.init(a);
-        return new UnlockCard(a);
+        // The game's window is not sized like the launcher's (Ui.sized), so the card takes the same factor itself:
+        // on a tablet it is as large against the picture as it is on a handheld, and it follows Interface size.
+        return new UnlockCard(a, 0.5f * Ui.interfaceScale(a));
     }
 
     /** Shows the unlock with this id from the game's catalogue; without a catalogue entry, a plain card. */

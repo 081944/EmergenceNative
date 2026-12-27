@@ -41,6 +41,8 @@ def tool(*args, capture=False):
 
 
 def main():
+    import device_guard
+    device_guard.retired("bench.py", "it leaves en_args.txt on the device for the whole run; it starts, ends or sleeps the device without checking whose game is running")
     args = sys.argv[1:]
     seconds, settle = 90, 75
     extra = ""

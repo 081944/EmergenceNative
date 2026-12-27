@@ -1,0 +1,54 @@
+Subject: Audio: the own-clock mix catches up after a late wake, so muted runs keep real time
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series)
+Provenance: Original Emergence Native change, 2026-12-24. The defect was found by the Albion project
+ (its Fable III runtime, local commit 3d53a53 there, same fix); this code is our own.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: With no output device open (a muted run since 0219, or no driver) the mix runs on the
+ module's own clock: one 5.33 ms period per wake, and a wake that came late restarted the clock
+ from that moment. On Windows a timed wait often ends on the 15.6 ms system tick, so the guest's
+ audio clock ran at about a third of real time; in Fable III that dragged frames to 67-150 ms, and
+ cutscenes or voice-gated script could drag in any title. Now every period that is due is mixed
+ in one wake (at most 16 = 85 ms; further behind, the clock restarts from now). Runs with an open
+ device are unchanged (the device pulls the mix).
+diff --git a/src/apu/audio_system.cpp b/src/apu/audio_system.cpp
+index f42a6ce..3e98ad8 100644
+--- a/src/apu/audio_system.cpp
++++ b/src/apu/audio_system.cpp
+@@ -26,6 +26,8 @@ using Clock = std::chrono::steady_clock;
+ constexpr auto kPeriod = std::chrono::nanoseconds(1'000'000'000LL * rex::apu::kAudioChannelSamples /
+                                                   rex::apu::kAudioSampleRate);
+ constexpr u32 kReopenPeriods = 188;
++// Periods mixed in one wake of the own-clock loop when it is behind (16 = 85 ms).
++constexpr u32 kCatchUpPeriods = 16;
+ constexpr auto kDeviceWatch = std::chrono::milliseconds(20);
+ // A device that asked for nothing this long was paused (the app went to the background, the
+ // screen slept, the output was rerouted). Whatever the output path buffered across that gap adds
+@@ -449,13 +451,24 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+           next = Clock::now() + kPeriod;
+         }
+       } else {
+-        next += kPeriod;
+-        if (next < Clock::now()) {
+-          next = Clock::now() + kPeriod;
++        // Every period that is due is mixed, so the guest's audio clock keeps real time when a
++        // wake comes late (Windows waits often end on the 15.6 ms tick: one period per wake ran
++        // the clock at about a third of real time in muted runs). At most kCatchUpPeriods at
++        // once; further behind than that, the clock restarts from now.
++        const auto now = Clock::now();
++        u32 due = 0;
++        do {
++          next += kPeriod;
++          ++due;
++        } while (next <= now && due < kCatchUpPeriods);
++        if (next <= now) {
++          next = now + kPeriod;
+         }
+         {
+           std::lock_guard lock(s.mix_mutex);
+-          s.mix_period(s.channels.load());
++          for (u32 i = 0; i < due; ++i) {
++            s.mix_period(s.channels.load());
++          }
+         }
+         if (s.driver && settings_.mute.Get()) {
+           // Muted: the output stays closed (see above).

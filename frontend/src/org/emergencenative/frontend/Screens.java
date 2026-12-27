@@ -124,8 +124,9 @@ final class Screens {
 
         Library(MainActivity a) { super(a); }
 
-        /** X opens the selected game's details and Start plays it, wherever the cursor is. */
+        /** X opens the selected game's details, Start plays it and Select changes the name, wherever the cursor is. */
         @Override boolean key(int code) {
+            if (code == android.view.KeyEvent.KEYCODE_BUTTON_SELECT) { a.askName(); return true; }
             if (code == android.view.KeyEvent.KEYCODE_BUTTON_X) { secondary(a, a.selected, a.games.status(a.selected)); return true; }
             if (code == android.view.KeyEvent.KEYCODE_BUTTON_START) { primaryAction(a, a.selected, a.games.status(a.selected)); return true; }
             return false;
@@ -210,9 +211,6 @@ final class Screens {
                 keys = new LinearLayout(c);
                 keys.setGravity(Gravity.CENTER_VERTICAL);
                 foot.addView(keys);
-                View grow = new View(c);
-                foot.addView(grow, new LinearLayout.LayoutParams(0, 1, 1));
-                foot.addView(Ui.text(c, T.t("One app. Your own game files."), 13, Ui.MUTED));
                 Kit.add(col, foot, -1, -2, 12);
             }
             select(a.selected, false);
@@ -472,6 +470,24 @@ final class Screens {
             return true;
         }
 
+        /**
+         * The name beside the buttons, small enough that a number never drops onto a line of its own (the Odin 3 wrote
+         * "Gears of War" and a lone "2" under it, 2026-12-26). One size for all four games, so it does not change with
+         * the selection; Judgment still takes its two lines.
+         */
+        private static void oneLine(LinearLayout names, TextView title) {
+            final float full = title.getTextSize();
+            names.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                int room = r - l - v.getPaddingLeft() - v.getPaddingRight();
+                if (room <= 0 || r - l == or - ol) return;
+                android.graphics.Paint p = new android.graphics.Paint(title.getPaint());
+                p.setTextSize(full);
+                float need = Math.max(Ui.measureDisplay("Gears of War 2", p), Ui.measureDisplay("Gears of War 3", p)) * 1.04f;
+                float size = need <= room ? full : Math.max(full * 0.7f, full * room / need);
+                if (Math.abs(size - title.getTextSize()) > 0.5f) title.post(() -> title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size));
+            });
+        }
+
         private void railHero(final Games.Game g, final Games.Status st, boolean animate) {
             // A short screen (a phone on its side, a 1080p handheld) gets the tagline too, smaller, so the picture keeps
             // its room (owner, 2026-12-21: "add the cool taglines to single screen devices, even if small").
@@ -496,6 +512,7 @@ final class Screens {
             title.setShadowLayer(Ui.dp(8), 0, Ui.dp(2), 0xE6000000);
             title.setPadding(0, Ui.dp(3), 0, 0);
             names.addView(title);
+            oneLine(names, title);
             LinearLayout state = new LinearLayout(a.ui);
             state.setGravity(Gravity.CENTER_VERTICAL);
             railState(state, names, st);
@@ -617,21 +634,37 @@ final class Screens {
         }
     }
 
-    /** The player's name as a button: their name once set, an invitation in the accent colour until then. */
+    /**
+     * The player's name as a button: their name once set, an invitation in the accent colour until then. A finger
+     * presses it; on a controller Select does (Library.key), so the cursor goes from the sections straight to the
+     * games and the button carries its key (owner, 2026-12-26).
+     */
     static View player(final MainActivity a) {
         String name = Prefs.cleanName(Prefs.get(a).getString(Prefs.PLAYER_NAME, ""));
         boolean set = !name.isEmpty();
         LinearLayout pill = new LinearLayout(a.ui);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setBackground(new Plate(Plate.SECONDARY).cut(6));
+        // On one wide screen the game's picture lies behind it: once there is a name, it steps back (owner, 2026-12-26).
+        boolean over = set && a.wide && !a.dual;
+        pill.setBackground(new Plate(Plate.SECONDARY).cut(6).glass(over ? 0.28f : 1f));
         pill.setPadding(Ui.dp(12), 0, Ui.dp(14), 0);
         pill.addView(new Kit.Glyph(a.ui, Art.PERSON, set ? Ui.TEXT : Ui.ACCENT_TEXT), new LinearLayout.LayoutParams(Ui.dp(18), Ui.dp(18)));
         TextView t = set ? Ui.display(a.ui, name, Ui.locust ? 14 : 16, Ui.TEXT) : Ui.medium(a.ui, T.t("Set your name"), 15, Ui.ACCENT_TEXT);
         t.setPadding(Ui.dp(9), 0, 0, 0);
         t.setSingleLine(true);
+        if (over) t.setShadowLayer(Ui.dpf(4), 0, Ui.dpf(1), 0xCC000000);   // readable on a bright picture
         pill.addView(t);
+        if (Ui.pad()) {
+            int h = Ui.dp(21);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(h * 2.5f), h);
+            lp.leftMargin = Ui.dp(12);
+            PadButton key = new PadButton(a.ui, "SELECT");
+            if (over) key.setAlpha(0.6f);
+            pill.addView(key, lp);
+        }
         pill.setContentDescription(set ? T.t("Player name, ") + name + T.t(". Press to change") : T.t("Set your player name"));
         Kit.pressable(pill);
+        pill.setFocusable(false);
         pill.setOnClickListener(v -> a.askName());
         pill.setTag("tour:name");
         pill.setLayoutParams(new LinearLayout.LayoutParams(-2, Ui.dp(40)));
@@ -652,11 +685,38 @@ final class Screens {
         return box;
     }
 
-    /** Touch-capable phones can start straight into the game, including its own menus. */
+    /** A game known to stop on this device's graphics chip, said on that game's setup page under the device check. */
+    static View faultNote(MainActivity a, Device.Info dev, Games.Game g) {
+        LinearLayout box = Kit.column(a.ui);
+        box.setBackground(new Plate(Plate.ROW).accent(Ui.WARN));
+        box.setPadding(Ui.dp(18), Ui.dp(12), Ui.dp(16), Ui.dp(12));
+        box.addView(Ui.medium(a.ui, Device.faultTitle(), 16, Ui.WARN));
+        TextView why = Ui.text(a.ui, Device.faultAbout(dev, g), 13.5f, Ui.SECOND);
+        why.setPadding(0, Ui.dp(4), 0, 0);
+        box.addView(why);
+        return box;
+    }
+
+    /** The last start was refused by the engine (Refusal): say why, and lead to the driver choice. */
+    static void showRefusal(MainActivity a, Refusal.Found f) {
+        Refusal.told(a, f);
+        // The game's process can stay behind after a refusal and would end the next start at once. Only one with
+        // nothing on screen is ended: a game that is being played is never touched from here.
+        MainActivity.endHostedIdle(a);
+        Journal.note("start refused", f.game.id + (f.driver ? ", driver" : ", chip") + (f.missing.isEmpty() ? "" : ": " + f.missing));
+        LinearLayout p = panel(a, f.game.title.replace(":", ""), Refusal.title(f), Refusal.about(a, f));
+        LinearLayout row = Kit.column(a.ui);
+        row.setClipChildren(false);
+        View first = Kit.button(a.ui, T.t("Graphics driver"), Plate.PRIMARY, v -> { a.closeDialog(); a.open("driver"); });
+        Kit.add(row, first, -1, -2, 0);
+        Kit.add(row, Kit.button(a.ui, T.t("Back"), Plate.SECONDARY, v -> a.closeDialog()), -1, -2, 8);
+        Kit.add(p, row, -1, -2, 18);
+        a.dialog(p, first);
+    }
     /** The player chose "Play anyway" on a chip the games cannot run on: not asked again until the launcher restarts. */
     private static boolean chipWarned;
 
-    private static void play(final MainActivity a, final Games.Game g, boolean running) {
+    static void play(final MainActivity a, final Games.Game g, boolean running, Runnable start) {
         // A graphics chip the games cannot run on (a player on a Mali chip tried three starts and only saw the
         // game stop, 2026-12): say why before the start, in the words the device check already uses.
         final Device.Info dev = Device.info(a);
@@ -666,19 +726,39 @@ final class Screens {
             row.setClipChildren(false);
             View back = Kit.button(a.ui, T.t("Back"), Plate.PRIMARY, v -> a.closeDialog());
             Kit.add(row, back, -1, -2, 0);
-            Kit.add(row, Kit.button(a.ui, T.t("Play anyway"), Plate.SECONDARY, v -> { chipWarned = true; a.closeDialog(); play(a, g, false); }), -1, -2, 8);
+            Kit.add(row, Kit.button(a.ui, T.t("Play anyway"), Plate.SECONDARY, v -> { chipWarned = true; a.closeDialog(); play(a, g, false, start); }), -1, -2, 8);
             Kit.add(p, row, -1, -2, 18);
             a.dialog(p, back);
             return;
         }
-        if (running || Ui.pad() || org.emergencenative.host.TouchConfig.load(a).available(a)) { a.launch(g); return; }
+        // Speed applies to the whole device. A known fault still gets its own warning per game.
+        String speedSeen = a.games.demo == null ? "weakChipSeen" : "demoWeakChipSeen";
+        boolean weak = dev.verdict == Device.Verdict.WEAK && !Prefs.get(a).getBoolean(speedSeen, false);
+        String seen = weak ? speedSeen : "chipFault." + g.id;
+        if (!running && (weak || (Device.knownFault(dev, g) && !Prefs.get(a).getBoolean(seen, false)))) {
+            LinearLayout p = panel(a, g.title.replace(":", ""), weak ? Device.title(dev) : Device.faultTitle(),
+                    weak ? Device.about(dev) : Device.faultAbout(dev, g));
+            LinearLayout row = Kit.column(a.ui);
+            row.setClipChildren(false);
+            View go = Kit.button(a.ui, T.t("Play anyway"), Plate.PRIMARY, v -> {
+                Prefs.get(a).edit().putBoolean(seen, true).apply();
+                a.closeDialog(); play(a, g, false, start);
+            });
+            Kit.add(row, go, -1, -2, 0);
+            if (!weak) Kit.add(row, Kit.button(a.ui, T.t("Graphics driver"), Plate.SECONDARY, v -> { a.closeDialog(); a.open("driver"); }), -1, -2, 8);
+            Kit.add(row, Kit.button(a.ui, T.t("Back"), Plate.SECONDARY, v -> a.closeDialog()), -1, -2, 8);
+            Kit.add(p, row, -1, -2, 18);
+            a.dialog(p, go);
+            return;
+        }
+        if (running || Ui.pad() || org.emergencenative.host.TouchConfig.load(a).available(a)) { start.run(); return; }
         LinearLayout p = panel(a, g.title.replace(":", ""), T.t("No controller found"),
                 T.t("Connect a controller, or turn on touch controls in Settings > In game."));
         LinearLayout row = Kit.column(a.ui);
         row.setClipChildren(false);
         View back = Kit.button(a.ui, T.t("Back"), Plate.PRIMARY, v -> a.closeDialog());
         Kit.add(row, back, -1, -2, 0);
-        Kit.add(row, Kit.button(a.ui, T.t("Play anyway"), Plate.SECONDARY, v -> { a.closeDialog(); a.launch(g); }), -1, -2, 8);
+        Kit.add(row, Kit.button(a.ui, T.t("Play anyway"), Plate.SECONDARY, v -> { a.closeDialog(); start.run(); }), -1, -2, 8);
         Kit.add(p, row, -1, -2, 18);
         a.dialog(p, back);
     }
@@ -688,7 +768,8 @@ final class Screens {
         if (st.fetching) { a.go(new UpdatesScreen(a)); return; }
         if (st.noCode) { noCode(a, g, st.offline); return; }
         switch (st.state) {
-            case READY: case UNKNOWN: case RUNNING: play(a, g, st.state == Games.State.RUNNING); break;
+            case CHECKING: break;
+            case READY: case UNKNOWN: case RUNNING: a.launch(g); break;
             case DISABLED:
                 try {
                     a.startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -786,7 +867,7 @@ final class Screens {
          */
         @Override View build() {
             final Games.Status st = a.games.status(g);
-            final boolean has = st.state != Games.State.COMING;
+            final boolean has = st.state != Games.State.COMING && st.state != Games.State.CHECKING;
             ScrollView[] s = new ScrollView[1];
             LinearLayout col = page(s);
             col.addView(header(g.title.replace(":", ""), T.t("Details")));
@@ -851,7 +932,7 @@ final class Screens {
                 final String[] rates = {"30", "40", "60"};
                 rate = Kit.choice(a.ui, T.t("Frame rate"),
                         T.t("40 is the recommended step up: smoother, more battery, and it needs a 120 Hz screen. 60 is experimental and demanding: only the strongest chips hold it, and the device runs hot. Go back to 30 if anything moves at the wrong speed. Used from the next start")
-                                + (FrameRates.screenHeld(a) ? "\n" + T.t("Your screen is set to 60 Hz in the device's settings. Switch it to 120 Hz there, or 40 will look uneven.") : ""),
+                                + "\n" + T.t("60 is not steady everywhere: heavy cutscenes and some areas can drop to about 40.") + (g.id.equals("gow1") ? " " + T.t("Not tested in network play above 30.") : "") + (FrameRates.screenHeld(a) ? "\n" + T.t("Your screen is set to 60 Hz in the device's settings. Switch it to 120 Hz there, or 40 will look uneven.") : ""),
                         rates, FrameRates.chosen(a, g.id) == 60 ? 2 : FrameRates.chosen(a, g.id) == 40 ? 1 : 0,
                         i -> { Prefs.get(a).edit().putString(FrameRates.key(g.id), rates[i]).apply(); onRate = true; a.refresh(); });
                 Kit.add(one, rate, -1, -2, 8);
@@ -960,7 +1041,7 @@ final class Screens {
             int at; // index of the current step
             switch (st.state) {
                 case NEEDS_SETUP: at = st.needsUpdate ? 1 : 0; break;
-                case UNKNOWN: case COMING: case DISABLED: at = 0; break;
+                case CHECKING: case UNKNOWN: case COMING: case DISABLED: at = 0; break;
                 case IMPORTING: case ERROR: at = 1; break;
                 default: at = 3;
             }
@@ -977,6 +1058,7 @@ final class Screens {
             final Device.Info dev = Device.info(a);
             final boolean unfit = dev.verdict == Device.Verdict.UNSUPPORTED;
             Kit.add(right, deviceNote(a, dev), -1, -2, 0);
+            if (Device.knownFault(dev, g)) Kit.add(right, faultNote(a, dev, g), -1, -2, 8);
             View now = null;
             for (int i = 0; i < steps.length; i++) {
                 View step = step(i, steps[i][0], steps[i][1], i < at, i == at, i == at && st.state == Games.State.ERROR);
@@ -988,10 +1070,11 @@ final class Screens {
             // The game's install code decides whether there is a folder to choose; without it (a development
             // build whose files were put in place by hand) the only thing to do is open the game.
             final boolean can = Install.worker(g) != null, busy = Install.running(g) != null, prep = st.preparing;
-            String label = soon ? T.t("Learn more") : busy || prep ? T.t("View progress") : st.needsUpdate && can ? T.t("Add title update") : at >= 3 || !can ? T.t("Play now")
+            String label = st.state == Games.State.CHECKING ? st.label() : soon ? T.t("Learn more") : busy || prep ? T.t("View progress") : st.needsUpdate && can ? T.t("Add title update") : at >= 3 || !can ? T.t("Play now")
                     : unfit ? T.t("Try anyway") : T.t("Set up");
             // On a device that cannot run the games the way in is still there, but it is not the red button.
             View go = Kit.button(a.ui, label, unfit && can && at < 3 && !soon && !busy && !prep ? Plate.SECONDARY : Plate.PRIMARY, v -> {
+                if (st.state == Games.State.CHECKING) return;
                 if (soon) coming(a, g);
                 else if (busy) a.go(new InstallScreen(a, g));
                 else if (prep) preparing(a, g);
@@ -1367,9 +1450,9 @@ final class Screens {
         String inUse = T.t("In use");
         add.accept(Kit.row(a.ui, null, T.t("Recommended"), T.t("Picks for this device: ") + Drivers.name(a, Drivers.recommended(a)),
                 Drivers.AUTO.equals(now) ? inUse : null, choose.apply(Drivers.AUTO)), Drivers.AUTO.equals(now));
-        add.accept(Kit.row(a.ui, null, "Nexus", T.t("by OxideShift  \u00b7  for Adreno 6xx and 7xx  \u00b7  tuned for these games; some fixes need it"),
+        if (Drivers.nexusFits(a)) add.accept(Kit.row(a.ui, null, "Nexus", T.t("by OxideShift  \u00b7  for Adreno 6xx and 7xx  \u00b7  tuned for these games; some fixes need it"),
                 Drivers.EMERGENCE.equals(now) ? inUse : null, choose.apply(Drivers.EMERGENCE)), Drivers.EMERGENCE.equals(now));
-        add.accept(Kit.row(a.ui, null, T.t("This device's own"), T.t("The device's own; best on Adreno 8xx"),
+        add.accept(Kit.row(a.ui, null, T.t("This device's own"), Drivers.nexusFits(a) ? T.t("The device's own; best on Adreno 8xx") : T.t("The driver built into your device"),
                 Drivers.DEVICE.equals(now) ? inUse : null, choose.apply(Drivers.DEVICE)), Drivers.DEVICE.equals(now));
         if (Drivers.hasCustom(a)) {
             add.accept(Kit.row(a.ui, null, Drivers.customName(a).isEmpty() ? T.t("Your driver") : Drivers.customName(a), Drivers.customOffer(a).isEmpty() ? T.t("The driver you added") : T.t("The driver you downloaded"),
@@ -1744,6 +1827,8 @@ final class Screens {
             Journal.note("game removed", g.id + (everything ? ", everything" : ", saves kept") + ", " + (freed >> 20) + " MB freed");
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                 Install.removed(app, g);
+                MainActivity live = MainActivity.live;
+                if (live != null && live.games != null) live.games.filesChanged(g);
                 android.widget.Toast.makeText(app, Games.size(freed) + T.t(" freed") + (everything ? "" : T.t(". Your saves were kept")), android.widget.Toast.LENGTH_LONG).show();
                 if (!a.isFinishing() && !a.isDestroyed()) a.refresh();
             });

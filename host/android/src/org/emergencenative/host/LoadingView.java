@@ -222,8 +222,8 @@ final class LoadingView extends View {
         c.drawText(text[5], cx, base + 148 * u, hint);
         // Near the foot of the screen, apart from the numbers: its last line sits a fixed margin above the bottom edge,
         // and never climbs into the explanation above it.
-        // Wider than the bar (owner, 2026-12-09: "let it go wider"), so most facts take two lines, not three.
-        drawFact(c, cx, h - 70 * u, base + 190 * u, u, Math.min(w * 0.86f, textW * 1.2f));
+        // Wider than the bar (owner, 2026-12-09: "let it go wider"; 2026-12-25: a quarter wider still).
+        drawFact(c, cx, h - 70 * u, base + 190 * u, u, Math.min(w * 0.92f, textW * 1.5f));
     }
 
     /** Shrinks a paint's size from want until s fits in maxW. */
@@ -257,7 +257,7 @@ final class LoadingView extends View {
             // Even lines rather than a full line and a lone word: narrow the measure while the count holds.
             if (factLines.length > 1) {
                 int n = factLines.length;
-                for (float w = maxW * 0.95f; w > maxW * 0.5f; w -= maxW * 0.03f) {
+                for (float w = maxW * 0.95f; w > maxW * 0.62f; w -= maxW * 0.03f) {
                     String[] t2 = wrap(factPaint, facts[i], w);
                     if (t2.length != n) break;
                     factLines = t2;

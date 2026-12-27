@@ -1,0 +1,56 @@
+Subject: EN_HOLD_WHOLE=1 asks whether the title has finished the frame before the preload, not after it
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0307)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: with 0305 (and with every draw asking again) Gears 3's cutscene on the Mali tablet still had garbage frames.
+ The question was asked after the preload's uploads, while the list of pages to hold is taken before them with
+ EN_PRELOAD_HOLD=open (0270, on for ARM's driver) and just before it without. A frame that the title finished in
+ between passed for a whole one, and pages written meanwhile were held with their older data. Asked first now; the
+ log line counts how many frames were finished while the preload ran. Same switch, off by default. Not run yet.
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index 9212672..6313363 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -552,6 +552,7 @@ struct EnPartFrame {
+   std::vector<u64> open;   // valid when it was opened
+   std::vector<u64> later;  // of those, written between then and the title's swap
+   u64 frames = 0, part_frames = 0, frames_old = 0, pages_old = 0;
++  u64 during = 0;  // SDK 0308: of the part frames, finished by the title while the preload ran
+   bool counted = false;
+ };
+ EnPartFrame en_part;
+@@ -588,6 +589,10 @@ void SharedMemory::PreloadWrittenPages() {
+     log.one_frame.clear();
+     log.listed = 0;
+   }
++  // SDK 0308: asked before anything is read. Asked at the end, a frame that the title finished while the
++  // uploads ran passed for a whole one, and what it had written meanwhile was held as it was before.
++  const bool en_part_at_start =
++      EnHoldWhole() && static_cast<i32>(rex::perf::TitleSwaps() - en_swaps_executed_) <= 0;
+   upload_ranges_.clear();
+   static std::vector<u64> en_valid_at_open;
+   const bool en_note_open = EnPreloadMode() >= 2 && (EnHoldFromOpen() || EnUploadLogOn());
+@@ -687,7 +692,9 @@ void SharedMemory::PreloadWrittenPages() {
+     }
+     if (EnHoldWhole()) {  // SDK 0305
+       ++en_part.frames;
+-      en_part.part = static_cast<i32>(rex::perf::TitleSwaps() - en_swaps_executed_) <= 0;
++      en_part.part = en_part_at_start;
++      en_part.during +=
++          en_part.part && static_cast<i32>(rex::perf::TitleSwaps() - en_swaps_executed_) > 0;
+       en_part.finished = en_part.counted = false;
+       en_frame_unfinished_ = en_part.part && EnHoldWhole() == 2;  // SDK 0307
+       if (en_part.part) {
+@@ -709,9 +716,9 @@ void SharedMemory::PreloadWrittenPages() {
+                 en_verify_compared, en_verify_stale, en_verify_first_stale);
+     if (EnHoldWhole()) {  // SDK 0305
+       REXGPU_INFO("EN hold whole 5 s: {} of {} frames begun before the title had finished them; in {} of them "
+-                  "{} page requests {} older data", en_part.part_frames, en_part.frames, en_part.frames_old,
+-                  en_part.pages_old, EnHoldWhole() == 2 ? "would have got" : "got");
+-      en_part.frames = en_part.part_frames = en_part.frames_old = en_part.pages_old = 0;
++                  "{} page requests {} older data; {} were finished while the preload ran", en_part.part_frames, en_part.frames, en_part.frames_old,
++                  en_part.pages_old, EnHoldWhole() == 2 ? "would have got" : "got", en_part.during);
++      en_part.during = en_part.frames = en_part.part_frames = en_part.frames_old = en_part.pages_old = 0;
+     }
+     en_verify_compared = en_verify_stale = 0;
+     en_preload_pages = en_preload_frames = en_held_pages = 0;

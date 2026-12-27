@@ -5,7 +5,8 @@ chapter69.sav); the game's own checkpoint after New Campaign is byte for byte ch
 chapter is reached by copying its checkpoint into the save slot and choosing Continue Campaign:
 no change to the game files or the executable. For each chapter: copy, start the game, walk the
 menus (Campaign > Single Player > Continue Campaign), let the chapter load, walk and look around,
-stop. The menu keys are timed, not checked: a chapter that did not load adds nothing.
+stop. The menu keys are timed; before the walk the log must name a campaign map (expect:^SP_, see pc.py), or
+the chapter is skipped with the reason. The place is printed: check that it is the chapter's own map.
 
   pc_sweep.py <chapters> [--seconds N] [--shots] [--fight]     chapters "37 40-45" or "all" (37..69)
 
@@ -137,14 +138,15 @@ def main():
             time.sleep(40)
             m = a.menu_wait  # menus answer slower while other games share the GPU
             steps = ["start", f"wait:{6 * m:g}", "a", f"wait:{4 * m:g}", "a", f"wait:{4 * m:g}", "down:220", f"wait:{1 * m:g}", "a", f"wait:{4 * m:g}", "a",   # Continue Campaign, then Casual
-                     f"wait:{a.seconds}"] + (["shot"] if a.shots else []) + TOUR + (FIGHT if a.fight else []) + (["shot"] if a.shots else [])
+                     f"wait:{a.seconds}", "expect:^SP_"] + (["shot"] if a.shots else []) + TOUR + (FIGHT if a.fight else []) + (["shot"] if a.shots else [])
             r = pc("do", *steps)
             shots = [l.split()[-1] for l in r.stdout.splitlines() if l.startswith("shot ")]
-            alive = r.returncode == 0
+            place = next((l for l in r.stdout.splitlines() if l.startswith("place ")), "")
+            fault = "" if r.returncode == 0 else f" [{(r.stderr.strip().splitlines() or ['do failed'])[-1]}]"
             stop_and_wait()
             print(f"chapter{n}: {records() - before:+d} combinations (now {records()}), early list "
                   f"{early_list_bytes()} bytes, {int(time.time() - started)} s in"
-                  f"{'' if alive else ' [game window gone]'} {' '.join(shots)}", flush=True)
+                  f"{fault} {place} {' '.join(shots)}", flush=True)
     finally:
         stop_and_wait()
         if kept.is_file():

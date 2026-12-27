@@ -1,0 +1,71 @@
+Subject: One fixed log line when no graphics device can be used
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0272)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: the launcher should tell the player why a game did not start. The renderer's warnings name only the
+ first missing feature and differ from one to the next. When no device is accepted the log now has one line:
+ "EN refused: this graphics chip cannot run the games (<every missing feature>)", or, when nothing is
+ missing, "EN refused: the graphics driver did not start (<what failed>)". Which devices are accepted does
+ not change.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_provider.cpp b/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
+index 16c1c49..0a3aa66 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <algorithm>
++#include <string>
+ #include <vector>
+ 
+ #include <rex/logging/log_category.h>
+@@ -31,6 +32,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+   provider->vulkan_instance_ = VulkanInstance::Create(with_presentation, settings.validation.Get(),
+                                                       settings.log_debug_messages.Get());
+   if (!provider->vulkan_instance_) {
++    REXUI_ERROR("EN refused: the graphics driver did not start (no Vulkan)");  // SDK 0273
+     return nullptr;
+   }
+ 
+@@ -39,6 +41,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+ 
+   if (physical_devices.empty()) {
+     REXUI_WARN("No Vulkan physical devices available");
++    REXUI_ERROR("EN refused: the graphics driver did not start (no device)");
+     return nullptr;
+   }
+ 
+@@ -123,6 +126,33 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+       REXUI_WARN(
+           "Couldn't choose a compatible Vulkan physical device or initialize a "
+           "Vulkan logical device");
++      // SDK 0273: one fixed line for the launcher, with every feature CreateIfSupported insists on
++      // and the first device lacks. None missing: the driver failed, not the chip.
++      VkPhysicalDeviceFeatures en_has = {};
++      ifn.vkGetPhysicalDeviceFeatures(physical_devices.front(), &en_has);
++      std::string en_missing;
++      const auto en_need = [&en_missing](VkBool32 has, const char* name) {
++        if (!has) {
++          en_missing += en_missing.empty() ? "" : ", ";
++          en_missing += name;
++        }
++      };
++      if (with_gpu_emulation) {
++        const bool en_export_off = GetEnExportInCompute() == EnExportInCompute::kOff;
++        en_need(en_has.independentBlend, "independentBlend");
++        en_need(en_has.fragmentStoresAndAtomics, "fragmentStoresAndAtomics");
++        en_need(en_has.vertexPipelineStoresAndAtomics || !en_export_off,
++                "vertexPipelineStoresAndAtomics");
++        en_need(en_has.geometryShader || !settings.require_geometry_shader.Get(), "geometryShader");
++        en_need(en_has.fillModeNonSolid || !en_export_off ||
++                    !settings.require_fill_mode_non_solid.Get(),
++                "fillModeNonSolid");
++      }
++      if (!en_missing.empty()) {
++        REXUI_ERROR("EN refused: this graphics chip cannot run the games ({})", en_missing);
++      } else {
++        REXUI_ERROR("EN refused: the graphics driver did not start (device not created)");
++      }
+       return nullptr;
+     }
+   }

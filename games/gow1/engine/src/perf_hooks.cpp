@@ -49,6 +49,9 @@
 #include <rex/path_settings.h>
 #include <rex/perf/frame_events.h>
 #include <rex/ppc/hook.h>
+#include <rex/settings_registry.h>
+
+#include "rate_fixes.h"
 
 REX_EXTERN(__imp__sub_82234088);
 REX_EXTERN(__imp__sub_82241A80);
@@ -102,6 +105,7 @@ const Tunables& Tune() {
 struct Counters {
   std::atomic<uint64_t> gpu_waits{0}, gpu_ns{0}, gpu_yields{0}, gpu_sleeps{0};
   std::atomic<uint64_t> query_runs{0}, query_polls{0}, query_ns{0}, query_yields{0}, query_sleeps{0};
+  std::atomic<uint64_t> other_waits{0}, other_ns{0};  // EN_PACE_ALL_WAITS only
 };
 Counters g_counters;
 std::atomic<int64_t> g_last_report{0};
@@ -127,6 +131,11 @@ void MaybeReport(Clock::time_point now) {
                (now_ms - last) / 1000.0, (unsigned long long)gw, (unsigned long long)(gns / 1000000),
                (unsigned long long)gy, (unsigned long long)gs, (unsigned long long)qr, (unsigned long long)qp,
                (unsigned long long)(qns / 1000000), (unsigned long long)qy, (unsigned long long)qs);
+  // Only with EN_PACE_ALL_WAITS=1. Their yields and sleeps are counted with the gpu ones above.
+  if (const uint64_t ow = take(c.other_waits)) {
+    std::fprintf(stderr, "gow1 other waits: %llu waits %llu ms\n", (unsigned long long)ow,
+                 (unsigned long long)(take(c.other_ns) / 1000000));
+  }
 }
 
 bool WaitHooksEnabled() {
@@ -219,9 +228,44 @@ REX_HOOK_RAW(sub_82234088) {
 }
 
 // One step of that wait.
+// EN_PACE_ALL_WAITS=1 (off unless set): the step is called from three more loops of the library
+// (sub_82233830: a stretch of the command ring, sub_82233210: a resource, sub_8224D678: idle), and
+// those spin on a full core. Each notes the time it began (mftb) at +20 of the record it hands to
+// the step, so a new record or time is a new wait: many short waits in a row are not taken for a
+// long one (see PaceWait). From Gears 2's file, where it helped on the Mali tablet (2026-12-26).
+// Not measured in Gears of War yet, on any device.
+static bool PaceAllWaits() {
+  static const bool on = [] {
+    const char* value = std::getenv("EN_PACE_ALL_WAITS");
+    const bool set = value && value[0] == '1';
+    if (set) {
+      std::fprintf(stderr, "gow1 waits: EN_PACE_ALL_WAITS on\n");
+    }
+    return set;
+  }();
+  return on;
+}
 REX_HOOK_RAW(sub_82241A80) {
   if (t_in_gpu_wait && WaitHooksEnabled()) {
     PaceWait(Clock::now() - t_gpu_wait_start);
+  } else if (PaceAllWaits() && WaitHooksEnabled()) {
+    thread_local uint32_t record = 0, began = 0;
+    thread_local Clock::time_point start{}, last{};
+    const uint32_t this_record = ctx.r3.u32;
+    uint32_t this_began;  // compared only, so its byte order does not matter
+    std::memcpy(&this_began, base + this_record + 20, sizeof(this_began));
+    const auto now = Clock::now();
+    if (this_record != record || this_began != began) {
+      record = this_record;
+      began = this_began;
+      start = now;
+      g_counters.other_waits.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      g_counters.other_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count(),
+                                    std::memory_order_relaxed);
+    }
+    last = now;
+    PaceWait(now - start);
   }
   __imp__sub_82241A80(ctx, base);
 }
@@ -1798,4 +1842,90 @@ REX_HOOK_RAW(sub_829F3860) {
     return;
   }
   __imp__sub_829F3860(ctx, base);
+}
+
+// ---- Effects that count frames, at a 40 or 60 fps cap (2026-12-25, run on the Odin 3) ---------------------------
+//
+// What they are and how each is found: rate_fixes.h and docs/GOW1_NOTES.md ("What counts frames and what
+// counts time"). On only when gpu.xenos.fps_cap is 40 or 60; at 30 nothing is read or written. Each has its
+// own switch, so a run can compare with and without: EN_GOW1_RATE_MARKER, EN_GOW1_RATE_AIM and
+// EN_GOW1_RATE_BLOOD, "0" for off. The log says which are on, and once for each when it first takes hold.
+//   sub_8243C1C0  the engine's tick, f1 = seconds since the last frame
+//   sub_82256110  UMaterialInstanceConstant::execSetVectorParameterValue
+//   sub_822561E8  UMaterialInstanceConstant::execSetScalarParameterValue
+//   sub_8231DA50  UObject::execFInterpTo
+// (exec functions: r3 the object, r4 the script frame, whose word at +12 is the code pointer.)
+REX_EXTERN(__imp__sub_8243C1C0);
+REX_EXTERN(__imp__sub_82256110);
+REX_EXTERN(__imp__sub_822561E8);
+REX_EXTERN(__imp__sub_8231DA50);
+
+namespace {
+
+struct RateFixes {
+  int cap = 0;
+  bool marker = false, aim = false, blood = false;
+  RateFixes() {
+    if (auto found = rex::GetSettingsRegistry().Find("gpu.xenos.fps_cap")) {
+      cap = std::atoi((*found)->GetText().c_str());
+    }
+    if (cap != 40 && cap != 60) {
+      return;
+    }
+    auto on = [](const char* name) { const char* v = std::getenv(name); return !(v && v[0] == '0'); };
+    marker = on("EN_GOW1_RATE_MARKER");
+    aim = on("EN_GOW1_RATE_AIM");
+    blood = on("EN_GOW1_RATE_BLOOD");
+    std::fprintf(stderr, "gow1 rate fixes: cap %d, hit marker %s, turning aim %s, blood pools %s\n", cap,
+                 marker ? "on" : "off", aim ? "on" : "off", blood ? "on" : "off");
+  }
+};
+
+const RateFixes& Rate() {
+  static const RateFixes fixes;
+  return fixes;
+}
+
+// Written by the engine's tick and read by script it runs, both on the game thread; atomic all the same.
+std::atomic<float> g_rate_scale{1.0f};
+
+template <typename Fix>
+void ApplyRateFix(PPCContext& ctx, uint8_t* base, bool on, Fix fix, const char* what, std::atomic<bool>& said) {
+  if (!on || ctx.r4.u32 < 0x1000) {
+    return;
+  }
+  const uint32_t code = GuestU32(base, ctx.r4.u32 + 12);
+  if (code < 0x40000000u || code >= 0xA0000000u) {
+    return;  // script lives on the game's heap
+  }
+  if (fix(base + code, g_rate_scale.load(std::memory_order_relaxed)) && !said.exchange(true)) {
+    std::fprintf(stderr, "gow1 rate fixes: %s found at %08X\n", what, code);
+  }
+}
+
+}  // namespace
+
+REX_HOOK_RAW(sub_8243C1C0) {
+  if (Rate().cap == 40 || Rate().cap == 60) {
+    g_rate_scale.store(gow1_rate::Scale(Rate().cap, ctx.f1.f64), std::memory_order_relaxed);
+  }
+  __imp__sub_8243C1C0(ctx, base);
+}
+
+REX_HOOK_RAW(sub_82256110) {
+  static std::atomic<bool> said{false};
+  ApplyRateFix(ctx, base, Rate().marker, gow1_rate::HitMarker, "hit marker", said);
+  __imp__sub_82256110(ctx, base);
+}
+
+REX_HOOK_RAW(sub_8231DA50) {
+  static std::atomic<bool> said{false};
+  ApplyRateFix(ctx, base, Rate().aim, gow1_rate::TurnPenalty, "turning aim", said);
+  __imp__sub_8231DA50(ctx, base);
+}
+
+REX_HOOK_RAW(sub_822561E8) {
+  static std::atomic<bool> said{false};
+  ApplyRateFix(ctx, base, Rate().blood, gow1_rate::BloodPool, "blood pools", said);
+  __imp__sub_822561E8(ctx, base);
 }

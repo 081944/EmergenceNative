@@ -97,7 +97,7 @@ final class SettingsHub {
             }
             case LOOK: return new String[]{effects(sp) + T.t(" effects"), Ui.fps + " fps"};
             case PLAYING: return new String[]{sp.getBoolean(Prefs.OVERLAY_RIGHT, false) ? T.t("Overlay on the right") : T.t("Overlay on the left"),
-                    a.dual || Screens.secondDisplay(a) ? (sp.getBoolean(Prefs.LOWER_BLACK, false) ? T.t("Lower screen goes black") : T.t("Lower screen dims")) : T.t("Quick keys on Select")};
+                    a.dual || Screens.secondDisplay(a) ? (sp.getBoolean(Prefs.LOWER_BLACK, false) ? T.t("Lower screen goes black") : T.t("Lower screen dims")) : String.format(T.t("Quick keys on %s"), QuickKeysPage.name(QuickKeysPage.binds(a).get(org.emergencenative.host.QuickBinds.HOLD)))};
             case PLAYER: {
                 String who = Prefs.cleanName(sp.getString(Prefs.PLAYER_NAME, ""));
                 return new String[]{(who.isEmpty() ? T.t("No name yet") : who) + "  ·  " + Games.languageName(T.chosen(a)), T.t("Sharing: ") + sharing(sp).toLowerCase(Locale.ROOT)};
@@ -178,7 +178,7 @@ final class SettingsHub {
                     r.add(new String[]{T.t("Lower screen"), sp.getBoolean(Prefs.LOWER_BLACK, false) ? T.t("Black") : T.t("Dims"), ""});
                     r.add(new String[]{T.t("Session controls"), sp.getBoolean(Prefs.LOWER_ALWAYS_CONTROLS, false) ? T.t("Always") : T.t("On touch"), ""});
                 }
-                r.add(new String[]{T.t("Quick keys"), "Select", T.t("hold")});
+                r.add(new String[]{T.t("Quick keys"), QuickKeysPage.name(QuickKeysPage.binds(a).get(org.emergencenative.host.QuickBinds.HOLD)), T.t("hold")});
                 return r.toArray(new String[0][]);
             }
             case PLAYER: {
@@ -788,7 +788,14 @@ final class SettingsHub {
                     add(Kit.choice(a.ui, T.t("Effects"), T.t("Full: embers, dust and film grain. Simple: fewer of them. Still: no motion at all"),
                             new String[]{T.t("Full"), T.t("Simple"), T.t("Still")}, at, i -> {
                                 sp.edit().putBoolean(Prefs.SIMPLE_ART, i >= 1).putBoolean(Prefs.REDUCE_MOTION, i == 2).apply();
-                                Ui.init(a.ui); a.recreate();
+                                Ui.init(a.ui); MainActivity.reopen = LOOK; a.recreate();
+                            }));
+                    add(Kit.choice(a.ui, T.t("Interface size"), T.t("How large the launcher's cards, menus and words are. Auto fits tablets and large screens by itself"),
+                            new String[]{T.t("Auto"), "100%", "120%", "140%", "160%", "180%"}, Math.max(0, Math.min(5, sp.getInt(Prefs.INTERFACE_SIZE, 0))), i -> {
+                                if (i == sp.getInt(Prefs.INTERFACE_SIZE, 0)) return;
+                                sp.edit().putInt(Prefs.INTERFACE_SIZE, i).apply();
+                                MainActivity.reopen = LOOK;
+                                a.recreate();   // the size is set as the window is built
                             }));
                     add(Kit.row(a.ui, null, T.t("Animation"), T.t("How smoothly the menus move. Lower is easier on the battery"), Ui.fps + " fps", v -> Screens.rateDialog(a)));
                     toggle(T.t("Game artwork from IGDB"), T.t("One picture per game is downloaded once from IGDB.com and kept on this device. Off: the art from your own game files."),
@@ -831,8 +838,7 @@ final class SettingsHub {
                                 sp.getBoolean(Prefs.LOWER_BLACK, false) ? 1 : 0, i -> { sp.edit().putBoolean(Prefs.LOWER_BLACK, i == 1).apply(); a.refresh(); }));
                         toggle(T.t("Always show session controls"), T.t("Keep Return, Controller and End session visible"), Prefs.LOWER_ALWAYS_CONTROLS, false, null);
                     }
-                    add(Kit.row(a.ui, null, T.t("Quick keys"), T.t("Hold Select in a game: right stick for brightness, bumpers for volume"), null,
-                            v -> Screens.info(a, T.t("Quick keys"), T.t("In a game, hold Select and push the right stick up or down for brightness, or press the right or left bumper for volume up or down. A short press of Select still goes to the game."))));
+                    add(Kit.row(a.ui, null, T.t("Quick keys"), QuickKeysPage.line(a), null, v -> a.go(new QuickKeysPage(a))));
                     rare.add(Kit.row(a.ui, null, T.t("Preview the in-game overlay"), T.t("Swings in over a game on the Home button or Back"), null, v -> Screens.previewOverlay(a, a.selected)));
                     rare.add(Kit.row(a.ui, null, T.t("Preview an achievement unlock"), T.t("The card and its sound, as they appear when you earn one"), null, v -> a.previewUnlock()));
                     rare.add(Kit.row(a.ui, null, T.t("Preview an install"), T.t("A pretend install. Nothing is read or copied"), null, v -> a.previewInstall(a.selected)));
@@ -987,11 +993,13 @@ final class SettingsHub {
             View r = Kit.row(a.ui, null, T.t("Recommended"), T.t("Picks for this device: ") + Drivers.name(a, Drivers.recommended(a)), Drivers.AUTO.equals(now) ? inUse : null, v -> choose(Drivers.AUTO));
             Kit.add(col, r, -1, -2, 10);
             first = r;
+            if (Drivers.nexusFits(a)) {
             r = Kit.row(a.ui, null, "Nexus", T.t("by OxideShift  \u00b7  for Adreno 6xx and 7xx  \u00b7  tuned for these games; some fixes need it"), Drivers.EMERGENCE.equals(now) ? inUse : null, v -> choose(Drivers.EMERGENCE));
             Kit.add(col, r, -1, -2, 7);
             if (Drivers.EMERGENCE.equals(now)) first = r;
+            }
             // "Best on Adreno 8xx" is not said where the list recommends another driver for this chip.
-            r = Kit.row(a.ui, null, T.t("This device's own"), pick != null ? T.t("The driver built into your device") : T.t("The driver built into your device; best on Adreno 8xx"), Drivers.DEVICE.equals(now) ? inUse : null, v -> choose(Drivers.DEVICE));
+            r = Kit.row(a.ui, null, T.t("This device's own"), pick != null || !Drivers.nexusFits(a) ? T.t("The driver built into your device") : T.t("The driver built into your device; best on Adreno 8xx"), Drivers.DEVICE.equals(now) ? inUse : null, v -> choose(Drivers.DEVICE));
             Kit.add(col, r, -1, -2, 7);
             if (Drivers.DEVICE.equals(now)) first = r;
             if (Drivers.hasCustom(a) && have.isEmpty()) {

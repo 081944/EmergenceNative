@@ -299,7 +299,8 @@ def cmd_apply_thor(name):
     serial = adb.pick_device()
     files = f"/sdcard/Android/data/{PKG}/files/gow3"
     source = disc() if name is None else OUT / name
-    adb.stream(serial, f"shell:pidof {PKG}:game && am start -n {PKG}/.MainActivity --es end 1 && sleep 3")
+    import device_guard
+    device_guard.refuse_if_game_runs(adb.stream(serial, f"shell:pidof {PKG}:game").decode(errors="replace"), "apply-thor / restore-thor")
     for p, relative in replaced_files(source):
         dest = f"{files}/game/GearGame/{relative}"
         adb.stream(serial, f"shell:rm -f '{dest}'")

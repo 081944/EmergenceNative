@@ -164,8 +164,11 @@ final class Addons {
     }
 
     static boolean installed(Context c, Games.Game g, String id) {
+        return installed(Games.home(c, g), g, id);
+    }
+
+    static boolean installed(File home, Games.Game g, String id) {
         Class<?> h = host(g);
-        File home = Games.home(c, g);
         if (h == null || home == null) return false;
         try { return Boolean.TRUE.equals(h.getMethod("installed", File.class, File.class, String.class).invoke(null, home, home, id)); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError e) { return false; }
@@ -204,12 +207,19 @@ final class Addons {
                     // An archive may hold several packages (all of a game's map packs in one zip): this add-on's own
                     // is the one taken out, by its content id.
                     ZipPackage.HeadTest mine = a.contentId.isEmpty() ? null : head -> a.contentId.equals(contentId(head));
-                    if (archive) ZipPackage.unpack(onPath, unpacked, p, mine);
-                    else ZipPackage.unpack(app, source, unpacked, zipSize, p, mine);
+                    String what = g.id + " " + a.id + (onPath == null ? "" : " " + onPath.getName());
+                    Journal.note("unpack start", what);
+                    try {
+                        if (archive) ZipPackage.unpack(onPath, unpacked, p, mine);
+                        else ZipPackage.unpack(app, source, unpacked, zipSize, p, mine);
+                    } catch (Exception | LinkageError | OutOfMemoryError e) {
+                        Journal.note("unpack failed", what + ": " + e.getClass().getSimpleName());
+                        throw e;
+                    }
+                    Journal.note("unpack finish", what);
                     j.unpacking = false;
                     j.done = 0; j.total = 0;
                     from = Uri.fromFile(unpacked);
-                    Journal.note("add-on unzipped", g.id + " " + a.id);
                 }
                 final Uri pkg = from;
                 Class<?> h = host(g);
@@ -236,7 +246,7 @@ final class Addons {
                 j.error = e.getMessage();
             } catch (Exception e) {
                 android.util.Log.w("EmergenceNative", "add-on " + a.id + " for " + g.id + " stopped", e);
-                Journal.note("add-on stopped", g.id + " " + a.id + ": " + e);
+                Journal.note("add-on stopped", g.id + " " + a.id + ": " + e.getClass().getSimpleName());
                 j.error = T.t("It stopped unexpectedly. Your file is unchanged and the game is as it was.");
             }
             if (unpacked != null && unpacked.exists() && !unpacked.delete()) unpacked.deleteOnExit();

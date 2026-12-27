@@ -1,0 +1,66 @@
+Subject: EN_ARM=1: one line for a pack, the Mali switches only on a Mali chip
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: the speed-ups and precautions for ARM's driver are seven switches, and a pack line is the same for
+ every device: two of them (index swap, start shaders) would act on Adreno too. With EN_ARM=1 the renderer
+ looks at the chip first. On a Mali with ARM's own driver it sets EN_EXPORT_IN_COMPUTE=1, EN_INDEX_SWAP=1,
+ EN_START_SHADERS=1, EN_ARM_DRIVER_CHECK=1, EN_FAST_PIXELS=75, EN_VERTEX_WAITS=narrow and
+ EN_PRELOAD_HOLD=open; with another driver for a Mali the first three. A switch that is given already keeps
+ its value, so each can be turned off for a test. Any other chip: nothing is set. Logs one line on a Mali.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index dc38661..303ce39 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -349,6 +349,51 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+         VK_MAKE_API_VERSION(0, 1, 0, VK_API_VERSION_PATCH(properties.apiVersion));
+   }
+ 
++  // SDK 0271, EN_ARM=1 (unset: nothing changes): on a Mali chip the switches it needs are set here,
++  // before the first of them is read, each only if it is not set already, so a pack can carry one
++  // line and stay as it was on every other chip. A Mali driver other than ARM's own gets the ones for
++  // the chip, not those checked on ARM's driver.
++  if (const char* const en_arm = std::getenv("EN_ARM");
++      en_arm && en_arm[0] == '1' && with_gpu_emulation && properties.vendorID == 0x13B5) {
++    bool own_driver = false;
++    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0) &&
++        ifn.vkGetPhysicalDeviceProperties2) {
++      VkPhysicalDeviceDriverProperties driver = {};
++      driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
++      VkPhysicalDeviceProperties2 with_driver = {};
++      with_driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++      with_driver.pNext = &driver;
++      ifn.vkGetPhysicalDeviceProperties2(physical_device, &with_driver);
++      own_driver = driver.driverID == VK_DRIVER_ID_ARM_PROPRIETARY;
++    }
++    struct EnDefault {
++      const char* name;
++      const char* value;
++      bool own_driver_only;
++    };
++    static constexpr EnDefault kDefaults[] = {
++        {"EN_EXPORT_IN_COMPUTE", "1", false}, {"EN_INDEX_SWAP", "1", false},
++        {"EN_START_SHADERS", "1", false},     {"EN_ARM_DRIVER_CHECK", "1", true},
++        {"EN_FAST_PIXELS", "75", true},       {"EN_VERTEX_WAITS", "narrow", true},
++        {"EN_PRELOAD_HOLD", "open", true}};
++    std::string en_line;
++    for (const EnDefault& d : kDefaults) {
++      if (d.own_driver_only && !own_driver) {
++        continue;
++      }
++      const char* const now = std::getenv(d.name);
++      en_line += std::string(" ") + d.name + "=" + (now ? now : d.value) + (now ? " (given)" : "");
++      if (!now) {
++#if defined(_WIN32)
++        _putenv_s(d.name, d.value);
++#else
++        setenv(d.name, d.value, 0);
++#endif
++      }
++    }
++    REXUI_INFO("EN ARM: a Mali chip, {} driver:{}", own_driver ? "ARM's own" : "another", en_line);
++  }
++
+   VkPhysicalDeviceFeatures supported_features = {};
+   ifn.vkGetPhysicalDeviceFeatures(physical_device, &supported_features);
+   const EnExportInCompute en_export_in_compute = GetEnExportInCompute();  // SDK 0226

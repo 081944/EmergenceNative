@@ -12,6 +12,10 @@ bake of a whole-game list) from the owner's own seed, with a recording and a fra
      recorded and scanned (the black bands at Cole's line in chapter 14).
 Works in its own folder under the game's files and removes it; the game's own cache is not touched.
 usage: gow1_bake_thor.py --list <file> [--seed NAME] [--chapters "14 0 7"] [--hoist-off 14]"""
+# RETIRED 2026-12-25 (director's rule after a player's session was lost on a handheld). It works through thor_sweep.py (see there), and at the end it leaves its own en_args.txt on the device.
+# Do not switch it back on: a new sweep has to follow the guards of tools/gow1_thor.py and never touch a save.
+raise SystemExit("gow1_bake_thor.py is retired and does nothing: it is not safe for a handheld its owner plays on. See the top of the file.")
+
 import argparse
 import re
 import subprocess

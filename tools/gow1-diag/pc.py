@@ -3,12 +3,22 @@
 A copy of tools/gowj-diag/pc.py (Judgment) with Gears of War's folders (2026-11-29). The "run" command and the
 "waitfor:tutorial" step still carry Gears 3's menu timings and are NOT adapted to Gears of War yet.
 One game at a time on this PC: ask the Gears 3 session before launching.
+A plain campaign start hangs the graphics card as the 3D scene begins (open since 2026-11-29), so "launch" refuses to
+start without the workaround: use pc_sweep.py, or pass pc_sweep.SETTINGS with the environment from
+pc_sweep.gpuav_env(). See "The device loss at campaign load" in docs/GOW1_NOTES.md.
 
   pc.py prepare               build a game folder view under private/work (junctions to the bulk drive)
   pc.py launch [settings...]  start build/gow1-host/gow1.exe muted, keyboard-as-gamepad on
   pc.py do <steps>            steps: wait:<s> shot stats burst:<n>[:<press>], and presses "name[+name...][:hold_ms]" with the
                               names start a b x y up down left right (left stick) look_up look_down
                               look_left look_right (right stick) lt rt lb rb, e.g. up+look_left:1200
+                              expect:<place>[@<s>] stops the script if the log names another place (tools/pc_place.py;
+                              upper and lower case count the same here). Use it before anything is recorded:
+                              expect:\\ASP_Prison_P for the campaign (first part the map, second the section last opened;
+                              \\A is "at the start": tools\\py.cmd drops a ^, seen 2026-12-25),
+                              expect:MP_RavenDown without \\A for versus (a campaign map can still stand in front).
+                              The name appears when the map's file is opened, so a loading screen passes too, and it
+                              stays after quitting to the menu; the menu itself has no steady name. Take a shot as well.
   pc.py stop
 
 Background mode (the default since 2026-11-28, agreed with the owner): the game window is put on
@@ -41,6 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import env  # noqa: E402
+import pc_place  # noqa: E402
 
 R = env.ROOT
 WORK = R / "private/work/gow1-pc"
@@ -268,6 +279,35 @@ def press(hwnd, name):
     time.sleep(0.5)
 
 
+def missing_workaround(args, environ):
+    """What is missing from the known workaround for the hang at campaign load; empty when it is all there."""
+    out = []
+    values = [a.partition("=")[2] for a in args if a.partition("=")[0] == "--gpu.vulkan.validation"]
+    if not values or any(v != "true" for v in values):
+        out.append("--gpu.vulkan.validation=true")
+    gpuav = "VK_KHRONOS_VALIDATION_GPUAV_"
+    for name in ("ENABLE", "SHADER_INSTRUMENTATION", "POST_PROCESS_DESCRIPTOR_INDEXING"):
+        if environ.get(gpuav + name) != "true":
+            out.append(gpuav + name + "=true")
+    layer = environ.get("VK_LAYER_PATH", "")
+    if not layer or not (Path(layer) / "VkLayer_khronos_validation.dll").is_file():
+        out.append("VK_LAYER_PATH (the folder with VkLayer_khronos_validation.dll)")
+    return out
+
+
+def layer_loaded(since, seconds=20):
+    """True once the log of the game started at <since> says that the validation layer is in the device."""
+    end = time.time() + seconds
+    while True:
+        for log in (WORK / "logs").glob("gow1_*.log"):
+            if log.stat().st_mtime >= since and \
+                    'Inserted device layer "VK_LAYER_KHRONOS_validation"' in log.read_text("utf-8", "replace"):
+                return True
+        if time.time() > end:
+            return False
+        time.sleep(0.5)
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "prepare":
@@ -283,25 +323,50 @@ def main():
                 # not passed any more. Needs a host built from series 0073 or later.
                 # Windowed, not the SDK's default borderless fullscreen (owner's request, 2026-11-29).
                 "--ui.fullscreen=false", f"--ui.window_width={WINDOW[0]}", f"--ui.window_height={WINDOW[1]}",
-                *([] if FOREGROUND else ["--hid.mnk_unfocused=true"]), *sys.argv[2:]]
+                *([] if FOREGROUND else ["--hid.mnk_unfocused=true"]),
+                # No caller may unmute a PC run: any --apu.mute/--apu.gain/--apu.driver passed is dropped.
+                *[a for a in sys.argv[2:] if not a.startswith(("--apu.mute", "--apu.gain", "--apu.driver"))]]
+        child_env = env.tool_env()
+        # Albion director's rule (2026-12-25), after five plain starts hung the graphics card: no start without the
+        # workaround. There is no switch to skip this.
+        missing = missing_workaround(args, child_env)
+        if missing:
+            raise SystemExit("not started: a plain Gears of War start hangs the graphics card on this PC. Missing: "
+                             + ", ".join(missing) + ". Use pc_sweep.SETTINGS and pc_sweep.gpuav_env().")
         (WORK / "cache").mkdir(parents=True, exist_ok=True)
         previous = user32.GetForegroundWindow()
         startup = subprocess.STARTUPINFO()
         if not FOREGROUND:
             startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startup.wShowWindow = 4  # SW_SHOWNOACTIVATE
-        child_env = env.tool_env()
+        # Director's rule (2026-12-23): every PC hold runs with the OBS and Overwolf Vulkan layers
+        # off, for this process only (they caused device loss in Gears 3). Check the log: only
+        # NVIDIA's and the validation layer should show as "Inserted device layer".
+        child_env["VK_LOADER_LAYERS_DISABLE"] = "VK_LAYER_OBS_HOOK,VK_LAYER_OW_OBS_HOOK,VK_LAYER_OW_OVERLAY"
+        child_env["DISABLE_VULKAN_OBS_CAPTURE"] = "1"
         if not FOREGROUND:
             KEYFILE.write_text("")  # live input: `do` appends lines, the game host reads them
             child_env["EN_GOW1_KEYFILE"] = str(KEYFILE)
         # The host's own lines (wait-hook statistics, hash fix-ups) go to stderr: keep them.
         (WORK / "logs").mkdir(parents=True, exist_ok=True)
         stderr_file = open(WORK / "logs" / "stderr.txt", "w")
+        started = time.time()
         p = subprocess.Popen(args, cwd=WORK, env=child_env, stdout=subprocess.DEVNULL, stderr=stderr_file,
                              startupinfo=startup,
                              creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
         PIDFILE.write_text(str(p.pid))
         print("started pid", p.pid)
+        # No game sound through the PC (2026-12-24, after a game on another runtime was heard despite
+        # --apu.mute): SDK 0219 opens no audio output while apu.mute is set, and on top of that the game's
+        # own Windows audio sessions are muted, on every output, for this process only (never the system
+        # volume or another program). The guard mutes any session of the game the moment it appears, until
+        # the game exits; once the window is up the launch reads them back. Shared script: tools/pc_audio_session.ps1.
+        mute_ps = [r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "-MTA", "-NoProfile",
+                   "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                   str(Path(__file__).resolve().parents[1] / "pc_audio_session.ps1"), "-ProcessId", str(p.pid)]
+        subprocess.Popen([*mute_ps, "-Mode", "guard", "-Log", str(WORK / "logs" / "audio_guard.txt")],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
         if not FOREGROUND:
             for _ in range(60):
                 time.sleep(0.25)
@@ -310,6 +375,20 @@ def main():
                     break
                 except SystemExit:
                     continue
+        m = subprocess.run([*mute_ps, "-Mode", "check"], capture_output=True, text=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        print("audio:", m.stdout.strip() or m.stderr.strip())
+        if m.returncode == 2:
+            print("audio: the game has no Windows audio session (expected from SDK 0219); the guard mutes any it opens")
+        elif m.returncode != 0:
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+            PIDFILE.unlink()
+            raise SystemExit("audio: the game's session would not read muted; game stopped")
+        if not layer_loaded(started):
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+            PIDFILE.unlink()
+            raise SystemExit("the log does not show the validation layer in use (the workaround); game stopped")
+        print("workaround: validation layer in use")
     elif cmd == "stop":
         if PIDFILE.is_file():
             subprocess.run(["taskkill", "/PID", PIDFILE.read_text().strip(), "/T", "/F"], capture_output=True)
@@ -336,6 +415,9 @@ def main():
                 else:
                     raise SystemExit("no tutorial box appeared")
                 print("tutorial box seen")
+            elif step.startswith("expect:"):
+                # The game names some maps in lower case (sp_factoryinterior_p). An empty place still fails.
+                pc_place.expect(WORK / "logs", "(?i)" + step[7:] if step[7:].partition("@")[0] else "")
             elif step.startswith("burst:"):
                 # burst:<n>[:<press>]: n pictures as fast as the window can be read, optionally while
                 # <press> is held (e.g. burst:40:look_right:6000). For faults that last a frame or two
@@ -393,6 +475,11 @@ def main():
             press(hwnd, name)
             time.sleep(wait)
         time.sleep(50 if has_save else 70)
+        try:
+            pc_place.expect(WORK / "logs", "(?i)^SP_")
+        except SystemExit:
+            subprocess.run([sys.executable, __file__, "stop"], capture_output=True)
+            raise
         w, h, px = grab(hwnd)
         step = 4 * 97
         n = len(px) // step

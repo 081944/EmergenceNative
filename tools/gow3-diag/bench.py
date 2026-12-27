@@ -6,6 +6,8 @@ doorway area, the hottest thermal zone, then stops the game.
 import struct, sys, time, argparse
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 import adb_client as a, env
+import device_guard
+device_guard.retired("bench.py", "it starts, ends or sleeps the device without checking whose game is running")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("label"); ap.add_argument("--x", dest="extra", default="")

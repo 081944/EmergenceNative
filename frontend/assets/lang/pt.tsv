@@ -233,7 +233,6 @@ A folder named "	A pasta "
  folder inside it into content > your profile.	 que está lá dentro e cole em conteúdo > seu perfil.
 Demo data	Dados de demonstração
 Sections	Seções
-One app. Your own game files.	Um só app para os seus próprios arquivos de jogo.
 Details	Detalhes
 Set your name	Defina seu nome
 Player name, 	Nome do jogador, 
@@ -429,6 +428,10 @@ This copy of Gears of War 3 is a different pressing or version than this build w
 Not enough free space: the game needs {0} GB and {1} GB is free.	Espaço livre insuficiente: o jogo precisa de {0} GB e há {1} GB livres.
 A file changed or could not be read completely while copying: {0}	Um arquivo mudou ou não pôde ser lido por completo durante a cópia: {0}
 A copied file did not read back correctly ({0}). The device's storage may be failing or full. Your original files are unchanged.	Um arquivo copiado não foi lido corretamente ({0}). O armazenamento do aparelho pode estar falhando ou cheio. Seus arquivos originais não foram alterados.
+Some of the game's files are damaged or have been changed (first one found: {0}). Emergence Native needs an unmodified copy of the disc. Make a fresh copy of your disc, then choose it again under Set up.	Alguns arquivos do jogo estão corrompidos ou foram alterados (o primeiro encontrado: {0}). O Emergence Native precisa de uma cópia do disco sem alterações. Faça uma nova cópia do seu disco e selecione-a novamente em Configurar.
+Some files of this copy differ from the disc's own list ({1} in all, the first is {0}). The game may stop or misbehave where they are used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	Alguns arquivos desta cópia não correspondem à lista do próprio disco ({1} no total; o primeiro é {0}). O jogo pode parar ou falhar onde eles são usados. Para substituí-lo, remova o jogo (você pode manter seus saves) e configure-o de novo com uma nova cópia do seu disco.
+Files of one or more languages differ from the disc's own list ({1} in all, the first is {0}). The game may stop with a disc error when one of those languages is used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	Os arquivos de um ou mais idiomas não correspondem à lista do próprio disco ({1} no total; o primeiro é {0}). O jogo pode parar com um erro de disco quando um desses idiomas é usado. Para substituí-lo, remova o jogo (você pode manter seus saves) e configure-o de novo com uma nova cópia do seu disco.
+Installed, but some files differ	Instalado, mas alguns arquivos são diferentes
 Unknown extra content.	Conteúdo extra desconhecido.
 Install Gears of War 3 first; extra content is added to the installed game.	Instale Gears of War 3 antes de selecionar seu arquivo de conteúdo extra.
 That file can no longer be read. Pick it again.	Esse arquivo não pode mais ser lido. Escolha de novo.
@@ -1106,7 +1109,7 @@ Rumble 	Vibração:
  effects	 (efeitos)
 Overlay on the left	Painel à esquerda
 Lower screen dims	A tela de baixo escurece
-Quick keys on Select	Atalhos no Select
+Quick keys on %s	Atalhos no %s
 No name yet	Ainda sem nome
 Sharing: 	Compartilhamento: 
 Fix or report	Corrigir ou relatar
@@ -1162,7 +1165,6 @@ Each controller is its own player. Off: every controller plays as player 1. Used
 What the second screen does during a game	O que a segunda tela faz durante um jogo
 Goes black	Fica preta
 Hold Select in a game: right stick for brightness, bumpers for volume	Segure Select em um jogo: analógico direito para o brilho, botões superiores para o volume
-In a game, hold Select and push the right stick up or down for brightness, or press the right or left bumper for volume up or down. A short press of Select still goes to the game.	Em um jogo, segure Select e mova o analógico direito para cima ou para baixo para o brilho, ou pressione o botão superior direito ou esquerdo para aumentar ou diminuir o volume. Um toque curto em Select continua indo para o jogo.
 Help improve the ports	Ajude a melhorar os ports
 Anonymous. Everything: a player count, and after you play frame rates, slow moments and your chip. Count only: the player count. No account, no saves, no names.	Anônimo. Tudo: uma contagem de jogadores e, depois que você joga, taxas de quadros, momentos lentos e seu chip. Só a contagem: a contagem de jogadores. Sem conta, sem saves, sem nomes.
 Broken picture, a game closing, slow play: pick one and get a fix	Imagem com defeito, jogo fechando, jogo lento: escolha um e receba uma solução
@@ -1343,6 +1345,16 @@ Higher turns faster for the same thumb movement	Mais alto vira mais rápido com 
 A stick appears under each thumb: left to move, right to look. Flick the weapons button to change weapon. Tap the left stick twice to click it.	Um analógico aparece sob cada polegar: o esquerdo para mover, o direito para olhar. Deslize o botão de armas para trocar de arma. Toque duas vezes no analógico esquerdo para clicá-lo.
 In menus only the stick, A, B, X and Y show: the stick moves, A chooses and B goes back. The tags on the top edge are the session panel, Pause and Scores.	Nos menus só aparecem o analógico, A, B, X e Y: o analógico move, A escolhe e B volta. As abas na borda superior são o painel da sessão, Pausa e Placar.
 40 is the recommended step up: smoother, more battery, and it needs a 120 Hz screen. 60 is experimental and demanding: only the strongest chips hold it, and the device runs hot. Go back to 30 if anything moves at the wrong speed. Used from the next start	40 é o passo recomendado: mais fluido, mais bateria, e precisa de uma tela de 120 Hz. 60 é experimental e exigente: só os chips mais fortes seguram, e o aparelho esquenta. Volte para 30 se algo se mover na velocidade errada. Vale a partir do próximo início
+Mali graphics chips can play now. Support is new and ongoing: in our tests a fast tablet runs the games at about 20 to 30 frames per second, and more speed is on the way.	Os chips gráficos Mali já podem jogar. O suporte é novo e continua em andamento: em nossos testes, um tablet rápido roda os jogos a cerca de 20 a 30 quadros por segundo, e mais velocidade está a caminho.
+Gears of War has the 40 and 60 frame rates too, so all four games offer them on their Details page. 60 is demanding and not steady everywhere.	Gears of War também tem as taxas de 40 e 60 quadros, então os quatro jogos as oferecem na página Detalhes. 60 é exigente e não fica estável em todo lugar.
+Achievements have a new card: it breaks out of the ground, with a sound of its own.	As conquistas têm um cartão novo: ele irrompe do chão, com um som próprio.
+Choose your own buttons for brightness and volume, back paddles included: Settings > In game > Quick keys.	Escolha seus próprios botões para brilho e volume, inclusive as palhetas traseiras: Configurações > No jogo > Atalhos.
+Interface size makes the launcher larger or smaller, and tablets are fitted by themselves.	Tamanho da interface aumenta ou diminui o launcher, e nos tablets ele se ajusta sozinho.
+In the Library, Select changes your name. LB and RB now go around at the ends of the menu.	Na Biblioteca, Select muda seu nome. LB e RB agora dão a volta nas pontas do menu.
+Gears of War: Judgment: lights no longer shine through walls.	Gears of War: Judgment: as luzes não atravessam mais as paredes.
+Gears of War 3: flashes of broken picture in cutscenes are fixed, and Horde bots come as different characters.	Gears of War 3: os lampejos de imagem quebrada nas cenas foram corrigidos, e os bots da Horda são personagens diferentes.
+Touch controls: swipe up to bring them back in a part you can still play, and put the Aim button on either side.	Controles por toque: deslize para cima para trazê-los de volta em um trecho ainda jogável, e coloque o Botão de mira do lado que preferir.
+A game that still needs its title update says so before it starts, and reading your storage no longer holds the launcher up.	Um jogo que ainda precisa da atualização de título avisa antes de começar, e a leitura do armazenamento não trava mais o launcher.
 Touch controls: play without a controller. A stick under each thumb, a smaller set in menus, and they leave the picture in cutscenes. Settings > In game > Touch controls.	Controles por toque: jogue sem controle. Um analógico sob cada polegar, um conjunto menor nos menus, e eles somem da tela nas cenas. Configurações > No jogo > Controles por toque.
 New, and only in Emergence Native: bot teammates in Horde for Gears of War 2 and 3. Switch it on from a game's Details page.	Novo, e só no Emergence Native: bots aliados na Horda em Gears of War 2 e 3. Ative na página Detalhes de um jogo.
 New frame rates for Gears of War 2 and 3 on each game's Details page: 40 is the recommended step up, 60 is experimental and demanding.	Novas taxas de quadros para Gears of War 2 e 3 na página Detalhes de cada jogo: 40 é o passo recomendado, 60 é experimental e exigente.
@@ -1368,7 +1380,7 @@ Bot	Bot
 Your Horde squad: you and four bot teammates	Seu esquadrão da Horda: você e quatro bots aliados
 Hold one you ticked yourself to untick it.	Segure um que você mesmo marcou para desmarcá-lo.
 Swipe to move  ·  Tap to choose	Deslize para mover  ·  Toque para escolher
-In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Pause and Scores.	Nos menus a tela inteira é o controle: deslize para mover, toque para escolher. B, X e Y ficam na borda direita, os botões superiores e gatilhos no topo. As abas na borda superior são o painel da sessão, Pausa e Placar.
+In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Start and Scores.	Nos menus a tela inteira é o controle: deslize para mover, toque para escolher. B, X e Y ficam na borda direita, os botões superiores e gatilhos no topo. As abas na borda superior são o painel da sessão, Start e Placar.
 Added DLC support: the All Fronts Collection for Gears of War 2, and RAAM's Shadow, Horde Command Pack, Versus Booster, Fenix Rising and Forces of Nature for Gears of War 3.	Suporte a DLC adicionado: All Fronts Collection para Gears of War 2, e RAAM's Shadow, Horde Command Pack, Versus Booster, Fenix Rising e Forces of Nature para Gears of War 3.
 Your DLC files are found on your storage by themselves and added in one press.	Seus arquivos de DLC são encontrados sozinhos no seu armazenamento e adicionados com um toque.
 by {0}	por {0}
@@ -1394,3 +1406,87 @@ Found on this device. It installs by itself when the one before it is done.	Enco
 {0} is installing. Set this one up when it finishes.	{0} está sendo instalado. Configure este jogo quando terminar.
 {0} is installing. This one is next and starts by itself.	{0} está sendo instalado. Este jogo é o próximo e começa sozinho.
 Next in line	Próximo da fila
+Known problem on this graphics chip	Problema conhecido neste chip gráfico
+{0} can stop a few seconds after it starts on {1}. We have no fix yet. The device's own graphics driver, under Settings > Graphics driver, may help; that is not confirmed. If the game stops, please send the report.	{0} pode fechar alguns segundos depois de iniciar em {1}. Ainda não temos uma correção. O driver gráfico do próprio dispositivo, em Configurações > Driver gráfico, pode ajudar; isso não está confirmado. Se o jogo fechar, envie o relatório, por favor.
+60 is not steady everywhere: heavy cutscenes and some areas can drop to about 40.	60 não é estável em todo lugar: cenas pesadas e algumas áreas podem cair para cerca de 40.
+Not tested in network play above 30.	Acima de 30, o jogo em rede não foi testado.
+With anti-aliasing on, a 720p picture did not fit into the Xbox 360's 10 MB of fast video memory. Games drew it in slices.	Com o suavizador de serrilhado ligado, uma imagem em 720p não cabia nos 10 MB de memória de vídeo rápida do Xbox 360. Os jogos a desenhavam em faixas.
+Most shaders for a new area are built while the level loads, before you walk in.	A maioria dos shaders de uma nova área é preparada durante o carregamento da fase, antes de você entrar.
+On many Snapdragon devices, Emergence Native draws through Nexus, our own tuned build of the open-source Turnip driver.	Em muitos aparelhos Snapdragon, o Emergence Native desenha com o Nexus, nossa própria versão ajustada do driver de código aberto Turnip.
+The original games ran at 30 frames per second. On strong devices you can choose 40 or 60 on each game's Details page.	Os jogos originais rodavam a 30 quadros por segundo. Em aparelhos potentes, você pode escolher 40 ou 60 na página Detalhes de cada jogo.
+A busy scene can take more than 4,000 separate drawing commands, and the next frame needs them all again.	Uma cena movimentada pode exigir mais de 4.000 comandos de desenho separados, e o quadro seguinte precisa de todos eles de novo.
+Gears of War 3 alone comes with more than 15,000 shader versions to prepare for your graphics chip.	Só Gears of War 3 traz mais de 15.000 versões de shaders para preparar para o seu chip gráfico.
+The first game's "Mad World" advert was directed by Joseph Kosinski, who later made Top Gun: Maverick.	O comercial "Mad World" do primeiro jogo foi dirigido por Joseph Kosinski, que depois fez Top Gun: Maverick.
+Gears of War began as Unreal Warfare, a larger game built around vehicles. Its enemies were called Geists before they became the Locust.	Gears of War começou como Unreal Warfare, um jogo maior baseado em veículos. Os inimigos se chamavam Geists antes de virarem os Locust.
+The cover system was inspired by the 2003 game kill.switch, and the camera behind the shoulder by Resident Evil 4.	O sistema de cobertura foi inspirado no jogo kill.switch, de 2003, e a câmera atrás do ombro em Resident Evil 4.
+The roadie run gets its name from the crouched run of stage crews at a concert.	O roadie run, a corrida agachada, tem esse nome por causa das equipes de palco que correm curvadas durante os shows.
+Epic showed Microsoft how Gears of War would look with only 256 MB of memory. The Xbox 360 shipped with 512 MB.	A Epic mostrou à Microsoft como Gears of War ficaria com apenas 256 MB de memória. O Xbox 360 saiu com 512 MB.
+Kevin Riepl wrote the first game's music. Steve Jablonsky scored Gears of War 2, 3 and Judgment.	Kevin Riepl compôs a música do primeiro jogo. Steve Jablonsky fez a de Gears of War 2, 3 e Judgment.
+Horde began in Gears of War 2: up to five players against fifty waves.	A Horda nasceu em Gears of War 2: até cinco jogadores contra cinquenta ondas.
+John DiMaggio, the voice of Marcus Fenix, is also the voice of Bender in Futurama.	John DiMaggio, a voz original de Marcus Fenix, é também a voz de Bender em Futurama.
+Lester Speight, the voice of Cole, was already known as Terry Tate, the "Office Linebacker" of a series of adverts.	Lester Speight, a voz original de Cole, já era conhecido como Terry Tate, o "Office Linebacker" de uma série de comerciais.
+Michael Gough voices Anthony, Benjamin and Clayton Carmine.	Michael Gough é a voz original de Anthony, Benjamin e Clayton Carmine.
+Karen Traviss, who wrote the story of Gears of War 3, also wrote five Gears novels.	Karen Traviss, que escreveu a história de Gears of War 3, também escreveu cinco romances de Gears.
+About a year after Emergence Day, the COG turned the Hammer of Dawn on Sera's own cities to keep them from the Locust.	Cerca de um ano depois do Dia da Emergência, a CGO voltou o Martelo da Aurora contra as próprias cidades de Sera para tirá-las dos Locust.
+Jacinto stood on a granite plateau the Locust struggled to tunnel through. That made it the COG's last stronghold.	Jacinto ficava sobre um planalto de granito que os Locust tinham dificuldade de escavar. Isso fez dela o último reduto da CGO.
+Dom's wife Maria left home four years after Emergence Day and vanished. He spent ten years looking for her.	Maria, esposa de Dom, saiu de casa quatro anos depois do Dia da Emergência e desapareceu. Ele passou dez anos procurando por ela.
+Myrrah made RAAM Uzil, the Horde's highest general, and demoted Sraak to RAAM's old rank of Vold. RAAM had begun as a Maag, the lowest rank of all.	Myrrah fez de RAAM Uzil, o general supremo da Horda, e rebaixou Sraak ao antigo posto de RAAM, Vold. RAAM tinha começado como Maag, o posto mais baixo de todos.
+Major Helena Stroud, Anya's mother, was killed at Aspho Fields.	A major Helena Stroud, mãe de Anya, morreu em Aspho Fields.
+Sergeant Alex Brand joins Delta in the comics. She went to boot camp at eighteen and made sergeant within six months.	A sargento Alex Brand se junta à Delta nos quadrinhos. Ela entrou no campo de treinamento aos dezoito e virou sargento em seis meses.
+Sofia Hendrik was a journalist before she joined the army. She was training for the Onyx Guard when the Locust attacked Halvo Bay.	Sofia Hendrik era jornalista antes de entrar para o exército. Ela treinava para a Guarda Ônix quando os Locust atacaram Halvo Bay.
+A day on Sera lasts 26 hours. Years are counted from Emergence Day.	Um dia em Sera dura 26 horas. Os anos são contados a partir do Dia da Emergência.
+On Emergence Day the Locust attacked cities all over Sera. About a quarter of humanity was dead within 26 hours.	No Dia da Emergência, os Locust atacaram cidades por toda Sera. Em 26 horas, cerca de um quarto da humanidade estava morta.
+The Stranded are survivors who refuse to live under the COG. Many never forgave it for the Hammer of Dawn strikes.	Os Stranded são sobreviventes que se recusam a viver sob a CGO. Muitos nunca a perdoaram pelos ataques do Martelo da Aurora.
+COG soldiers are called Gears: each one is a working part of the larger machine.	Os soldados da CGO são chamados de Gears, engrenagens: cada um é uma peça da grande máquina.
+Press reload again as the marker crosses the bright zone for a faster reload and extra damage. Miss it, and the gun jams for a moment.	Aperte recarregar de novo quando o marcador passar pela zona clara: a recarga é mais rápida e o dano aumenta. Se errar, a arma trava por um instante.
+A grenade thrown into an emergence hole closes it, and no more Locust can climb out.	Uma granada jogada em um buraco de emergência o fecha, e nenhum outro Locust consegue sair.
+The Hammer of Dawn fires from orbit. It works only outdoors, and only while its satellites are overhead.	O Martelo da Aurora dispara da órbita. Só funciona ao ar livre, e só enquanto os satélites estão no alto.
+Thirty COG tags are hidden in this game. A red skull and cog painted on a wall means one is close by.	Há trinta placas da CGO escondidas neste jogo. Uma caveira vermelha com engrenagem pintada na parede indica que há uma por perto.
+Berserkers are the females of the Locust. They are blind and hunt by sound and smell.	Os Berserkers são as fêmeas dos Locust. São cegas e caçam pelo som e pelo cheiro.
+At Ephyra, Marcus was sent to destroy a bridge and left to save his father instead. Colonel Hoffman's testimony helped send him to prison.	Em Ephyra, Marcus foi enviado para destruir uma ponte, mas saiu para salvar o pai. O depoimento do coronel Hoffman ajudou a mandá-lo para a prisão.
+Judgment is told as testimony: Kilo Squad is on trial for firing an experimental Lightmass Missile against orders.	Judgment é contado como depoimento: o esquadrão Kilo é julgado por disparar um míssil Lightmass experimental contra as ordens.
+The Riftworm sank whole cities from below, Ilima among them. Delta stopped it from the inside, by cutting its hearts.	O Verme da Fenda afundou cidades inteiras por baixo, entre elas Ilima. Delta o deteve por dentro, cortando seus corações.
+RAAM chose Skorge as his successor. Skorge became Uzil while staying Ketor, leading both the Horde's army and its religion.	RAAM escolheu Skorge como sucessor. Skorge virou Uzil sem deixar de ser Ketor, liderando tanto o exército quanto a religião da Horda.
+Adam Fenix's device on Azura destroyed Imulsion and the Lambent, and killed Adam, who was infected. The Locust were only sealed in crystal, and 25 years later they returned as the Swarm.	O dispositivo de Adam Fenix em Azura destruiu a Imulsão e os Lambent, e matou Adam, que estava infectado. Os Locust só ficaram selados em cristal, e 25 anos depois voltaram como o Enxame.
+Queen Myrrah looks entirely human. She first made contact with Adam Fenix about five years before Emergence Day.	A rainha Myrrah parece totalmente humana. Ela fez o primeiro contato com Adam Fenix cerca de cinco anos antes do Dia da Emergência.
+The Locust left after Azura were sealed in crystal shells the COG could not destroy, so it buried them by the thousands.	Os Locust que restaram depois de Azura ficaram selados em cascas de cristal que a CGO não conseguia destruir, então ela os enterrou aos milhares.
+Anya Stroud became First Minister of the rebuilt COG, and JD Fenix is her son with Marcus. She died when he was about seven.	Anya Stroud se tornou Primeira-Ministra da CGO reconstruída, e JD Fenix é seu filho com Marcus. Ela morreu quando ele tinha cerca de sete anos.
+Support for this graphics chip is new	O suporte a este chip gráfico é novo
+The games can run on {0} now, but slower than on the Snapdragon chips they were built for. Start with Low graphics. Heavy scenes can fall below 30 frames per second, and there can be faults in the picture. If something goes wrong, tell us.	Os jogos já podem rodar em {0}, mas mais devagar do que nos chips Snapdragon para os quais foram feitos. Comece com a qualidade gráfica Baixa. Cenas pesadas podem cair abaixo de 30 quadros por segundo, e pode haver falhas na imagem. Se algo der errado, conte para a gente.
+The games need a graphics chip from the Adreno or Mali families. This device has {0}; there the picture may stay black, or the game may stop at start.	Os jogos precisam de um chip gráfico das famílias Adreno ou Mali. Este aparelho tem {0}; nele a imagem pode ficar preta ou o jogo pode parar ao iniciar.
+{0} could not start	{0} não pôde iniciar
+The graphics driver did not start. Choose another one under Settings > Graphics driver and try again. Your game files and saves are fine.	O driver gráfico não iniciou. Escolha outro em Configurações > Driver gráfico e tente de novo. Seus arquivos de jogo e seus saves estão bem.
+With the graphics driver in use, {0} cannot do something the games need. Your game files and saves are fine.	Com o driver gráfico em uso, {0} não consegue fazer algo de que os jogos precisam. Seus arquivos de jogo e seus saves estão bem.
+Missing: {0}	Faltando: {0}
+Emergence Native is tested on the AYN Thor. Other Snapdragon devices with Adreno graphics should work, some at lower settings. Support for Mali graphics chips is new.	O Emergence Native é testado no AYN Thor. Outros dispositivos Snapdragon com gráficos Adreno devem funcionar, alguns com configurações mais baixas. O suporte a chips gráficos Mali é novo.
+Our own graphics drivers take their names from the world of the games: Nexus, for Adreno 6xx and 7xx chips, and Hollow, for the Adreno 830.	Nossos próprios drivers gráficos levam nomes do mundo dos jogos: Nexus, para os chips Adreno 6xx e 7xx, e Hollow, para o Adreno 830.
+Mali graphics chips are new to Emergence Native. On them the games draw through the graphics driver that came with your device.	Os chips gráficos Mali são novidade no Emergence Native. Neles os jogos desenham pelo driver gráfico que veio com o seu aparelho.
+Swipe up for controls	Deslize para cima para ver os controles
+Hide controls	Ocultar controles
+Aim button	Botão de mira
+Beside Fire, or on the left over the stick, where a controller's left trigger is	Ao lado de Atirar, ou à esquerda sobre o analógico, onde fica o gatilho esquerdo de um controle
+Interface size	Tamanho da interface
+How large the launcher's cards, menus and words are. Auto fits tablets and large screens by itself	O tamanho dos cartões, menus e textos do lançador. Auto se ajusta sozinho a tablets e telas grandes
+Change volume and brightness without leaving the game: hold %s, then press one of the keys shown here.	Mude o volume e o brilho sem sair do jogo: segure %s e pressione uma das teclas mostradas aqui.
+Hold button	Botão de segurar
+Brightness up	Aumentar brilho
+Brightness down	Diminuir brilho
+Volume up	Aumentar volume
+Volume down	Diminuir volume
+D-pad	Direcional
+Button	Botão
+Hold %s in a game. Brightness: %s. Volume: %s	Segure %s em um jogo. Brilho: %s. Volume: %s
+Choose your own buttons. Used from the next start of a game.	Escolha seus próprios botões. Valem a partir do próximo início de um jogo.
+Keep it pressed, then use one of the four below. A short press on its own still goes to the game	Mantenha pressionado e use um dos quatro abaixo. Um toque curto sozinho continua indo para o jogo
+Back paddles work when your device or controller sends them as buttons of their own. Some have a setting for that. A paddle set to copy another button, such as A, looks the same as that button here.	As alavancas traseiras funcionam quando seu aparelho ou controle as envia como botões próprios. Alguns têm um ajuste para isso. Uma alavanca configurada para copiar outro botão, como A, é igual a esse botão aqui.
+Back to standard	Voltar ao padrão
+Select, the right stick and the bumpers	Select, o analógico direito e os botões superiores
+Press the button you want	Pressione o botão que você quer
+A button or a back paddle.	Um botão ou uma alavanca traseira.
+A button, a back paddle, the D-pad, a trigger or a stick push.	Um botão, uma alavanca traseira, o direcional, um gatilho ou um movimento do analógico.
+Home and Back can't be used. Press another button.	Início e Voltar não podem ser usados. Pressione outro botão.
+This one has to be a button or a back paddle.	Este precisa ser um botão ou uma alavanca traseira.
+That is the hold button. Choose another hold button first.	Esse é o botão de segurar. Escolha antes outro botão de segurar.
+%s was in use, so %s is now %s.	%s já estava em uso, então %s agora é %s.
+Left paddle	Alavanca esquerda
+Right paddle	Alavanca direita

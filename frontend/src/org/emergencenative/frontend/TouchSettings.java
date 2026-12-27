@@ -19,6 +19,8 @@ final class TouchSettings {
         in.putExtra(TouchConfig.PREFIX + "reset_ask", T.t("Reset?"));
         in.putExtra(TouchConfig.PREFIX + "menu_hint", T.t("Swipe to move  ·  Tap to choose"));
         in.putExtra(TouchConfig.PREFIX + "help", T.t("Drag a control; use - / + to resize it."));
+        in.putExtra(TouchConfig.PREFIX + "cut_hint", T.t("Swipe up for controls"));
+        in.putExtra(TouchConfig.PREFIX + "cut_hide", T.t("Hide controls"));
     }
     /** Settings > In game > Touch controls: a page like the other settings pages (scrolls, works with a controller). */
     static void show(MainActivity a) { a.go(new Page(a)); }
@@ -76,6 +78,9 @@ final class TouchSettings {
         // Aim is a tap by default: on glass one thumb cannot hold Aim and Fire together (the design, 2026-12-22).
         Kit.add(p, choice(c, T.t("Aim"), T.t("Tap to turn aim on and off, or hold it"), new String[]{T.t("Tap"), T.t("Hold")}, cfg.aimHold ? 1 : 0,
                 i -> { cfg.aimHold = i == 1; cfg.save(c); changed.run(); }), -1, -2, 10);
+        Kit.add(p, choice(c, T.t("Aim button"), T.t("Beside Fire, or on the left over the stick, where a controller's left trigger is"),
+                new String[]{T.t("Right"), T.t("Left")}, cfg.aimLeft ? 1 : 0,
+                i -> { cfg.aimLeft = i == 1; cfg.save(c); changed.run(); }), -1, -2, 10);
         Kit.add(p, choice(c, T.t("Run"), T.t("Hold to run, or tap twice to keep running"), new String[]{T.t("Hold"), T.t("Double tap")}, cfg.runDouble ? 1 : 0,
                 i -> { cfg.runDouble = i == 1; cfg.save(c); changed.run(); }), -1, -2, 10);
         Kit.add(p, choice(c, T.t("Fade when idle"), T.t("The controls fade after four seconds without a touch"), new String[]{T.t("On"), T.t("Off")}, cfg.fade ? 0 : 1,
@@ -87,7 +92,7 @@ final class TouchSettings {
         tips.setPadding(Ui.dp(16), Ui.dp(11), Ui.dp(14), Ui.dp(12));
         tips.addView(Ui.medium(c, T.t("How it plays"), 16, Ui.TEXT));
         Kit.add(tips, Ui.text(c, T.t("A stick appears under each thumb: left to move, right to look. Flick the weapons button to change weapon. Tap the left stick twice to click it."), 13.5f, Ui.MUTED), -1, -2, 4);
-        Kit.add(tips, Ui.text(c, T.t("In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Pause and Scores."), 13.5f, Ui.MUTED), -1, -2, 6);
+        Kit.add(tips, Ui.text(c, T.t("In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Start and Scores."), 13.5f, Ui.MUTED), -1, -2, 6);
         Kit.add(p, tips, -1, -2, 10);
         if (edit != null) Kit.add(p, Kit.button(c, T.t("Edit touch layout"), Plate.SECONDARY, v -> {
             cfg.mode = 1; cfg.save(c); changed.run(); edit.run();

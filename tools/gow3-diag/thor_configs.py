@@ -2,6 +2,9 @@
 usage: thor_configs.py <name>[,<name>...] [runs each]     name "original" restores the game's own config.
 """
 import subprocess, sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import device_guard
+device_guard.retired("thor_configs.py", "it starts, ends or sleeps the device without checking whose game is running")
 T = pathlib.Path(__file__).resolve().parents[1]
 B = str(T / "gow3-diag" / "bench.py"); C = str(T / "gow3_config.py")
 runs = int(sys.argv[2]) if len(sys.argv) > 2 else 2

@@ -1,0 +1,123 @@
+Subject: APU: EN_APU_DUMP=<file> writes the whole mix, before the mute and the gains, to a WAV file
+Base: rexglue-sdk ebac1cf with patches 0001-0222
+Provenance: Emergence Native, Gears 3 engine session (2026-12-24)
+License: BSD-3-Clause, as the file it changes
+Reason: The XMA A/B for 0222 (old against new on the same fight) must judge the decoded sound by
+ numbers (clipping, sample jumps, silence gaps, level over time), never through the speakers, and
+ test runs are muted. The mix thread now writes the mix after the mix guard and before the mute and
+ every gain as a 6-channel 32-bit float WAV at 48 kHz, so a muted run records what would have
+ played. Off unless EN_APU_DUMP is set (on Android through --en.env= in en_args); off, the cost is
+ one null check a period. The header is rewritten about once a second, so a killed run leaves a
+ valid file. tools/audio_dump_check.py reads it.
+diff --git a/src/apu/audio_system.cpp b/src/apu/audio_system.cpp
+index 3e98ad8..5379dd3 100644
+--- a/src/apu/audio_system.cpp
++++ b/src/apu/audio_system.cpp
+@@ -6,6 +6,8 @@
+ #include <chrono>
+ #include <cmath>
+ #include <condition_variable>
++#include <cstdio>
++#include <cstdlib>
+ #include <deque>
+ #include <mutex>
+ #include <thread>
+@@ -110,8 +112,52 @@ struct AudioSystem::State {
+   u64 latency_sum_us = 0;
+   u64 latency_count = 0;
+   Clock::time_point latency_window = Clock::now();
++  std::FILE* dump = nullptr;  // EN_APU_DUMP: the mix thread's own
++  u64 dump_frames = 0;
++  u32 dump_periods = 0;
+ };
+ 
++namespace {
++
++// EN_APU_DUMP=<file>: the whole mix after the mix guard and BEFORE the mute and the gains (so a
++// muted run records what would have played) as a 6-channel 32-bit float WAV at 48 kHz, for checks
++// by numbers (clipping, jumps, gaps, level). Off unless set; off, the cost is one null check a
++// period. The header is rewritten about once a second, so a run that is killed leaves a valid file.
++void WriteDumpHeader(std::FILE* f, u64 frames) {
++  const u32 channels = rex::apu::kAudioFrameChannels, rate = rex::apu::kAudioSampleRate;
++  const u32 data = static_cast<u32>(std::min<u64>(frames * channels * 4, 0xFFFFFFFFull - 36));
++  const u32 riff = 36 + data, fmt_size = 16, byte_rate = rate * channels * 4;
++  const u16 format = 3, ch16 = static_cast<u16>(channels), align = static_cast<u16>(channels * 4),
++            bits = 32;
++  std::fseek(f, 0, SEEK_SET);
++  std::fwrite("RIFF", 1, 4, f);
++  std::fwrite(&riff, 4, 1, f);
++  std::fwrite("WAVEfmt ", 1, 8, f);
++  std::fwrite(&fmt_size, 4, 1, f);
++  std::fwrite(&format, 2, 1, f);
++  std::fwrite(&ch16, 2, 1, f);
++  std::fwrite(&rate, 4, 1, f);
++  std::fwrite(&byte_rate, 4, 1, f);
++  std::fwrite(&align, 2, 1, f);
++  std::fwrite(&bits, 2, 1, f);
++  std::fwrite("data", 1, 4, f);
++  std::fwrite(&data, 4, 1, f);
++  std::fseek(f, 0, SEEK_END);
++}
++
++void WriteDumpPeriod(std::FILE* f, const f32* planar) {
++  constexpr u32 n = rex::apu::kAudioChannelSamples, channels = rex::apu::kAudioFrameChannels;
++  std::array<f32, rex::apu::kAudioFrameSamples> interleaved;
++  for (u32 i = 0; i < n; ++i) {
++    for (u32 c = 0; c < channels; ++c) {
++      interleaved[i * channels + c] = planar[c * n + i];
++    }
++  }
++  std::fwrite(interleaved.data(), sizeof(f32), interleaved.size(), f);
++}
++
++}  // namespace
++
+ rex::apu::AudioSettings::AudioSettings() : SettingOwner("apu") {}
+ 
+ AudioSystem::AudioSystem() : state_(std::make_unique<State>()) {}
+@@ -207,6 +253,17 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+   s.out_samples = 0;
+   s.out_pos = 0;
+   s.out_channels = 0;
++  if (const char* dump_path = std::getenv("EN_APU_DUMP"); dump_path && *dump_path && !s.dump) {
++    s.dump = std::fopen(dump_path, "wb");
++    s.dump_frames = 0;
++    s.dump_periods = 0;
++    if (s.dump) {
++      WriteDumpHeader(s.dump, 0);
++      REXAPU_INFO("EN_APU_DUMP: writing the mix (before mute and gains) to {}", dump_path);
++    } else {
++      REXAPU_WARN("EN_APU_DUMP: cannot open {}", dump_path);
++    }
++  }
+ 
+   s.mix_period = [this](u32 out_channels) {
+     State& s = *state_;
+@@ -278,6 +335,15 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
+     if (s.mix_guard.Apply(s.planar.data(), rex::apu::kAudioChannelSamples)) {
+       ++s.guard_fault_periods;
+     }
++    if (s.dump) {
++      WriteDumpPeriod(s.dump, s.planar.data());
++      s.dump_frames += rex::apu::kAudioChannelSamples;
++      if (++s.dump_periods >= 188) {
++        s.dump_periods = 0;
++        WriteDumpHeader(s.dump, s.dump_frames);
++        std::fflush(s.dump);
++      }
++    }
+     s.guard_peak = std::max(s.guard_peak, s.mix_guard.last_peak());
+     s.guard_not_finite += s.mix_guard.last_not_finite();
+     s.guard_muted = muted;
+@@ -522,6 +588,11 @@ void AudioSystem::Stop() {
+   }
+   state_->wake.notify_all();
+   state_->thread.join();
++  if (state_->dump) {
++    WriteDumpHeader(state_->dump, state_->dump_frames);
++    std::fclose(state_->dump);
++    state_->dump = nullptr;
++  }
+   state_->driver = nullptr;
+   state_->channels = 2;
+ }

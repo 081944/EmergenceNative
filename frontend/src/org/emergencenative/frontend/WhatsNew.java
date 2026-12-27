@@ -16,6 +16,17 @@ final class WhatsNew {
 
     /** Notes per launcher version, newest first. Keep each to a short line. */
     private static final String[][] NOTES = {
+        {"0.7.5",
+            "Mali graphics chips can play now. Support is new and ongoing: in our tests a fast tablet runs the games at about 20 to 30 frames per second, and more speed is on the way.",
+            "Gears of War has the 40 and 60 frame rates too, so all four games offer them on their Details page. 60 is demanding and not steady everywhere.",
+            "Achievements have a new card: it breaks out of the ground, with a sound of its own.",
+            "Choose your own buttons for brightness and volume, back paddles included: Settings > In game > Quick keys.",
+            "Interface size makes the launcher larger or smaller, and tablets are fitted by themselves.",
+            "In the Library, Select changes your name. LB and RB now go around at the ends of the menu.",
+            "Gears of War: Judgment: lights no longer shine through walls.",
+            "Gears of War 3: flashes of broken picture in cutscenes are fixed, and Horde bots come as different characters.",
+            "Touch controls: swipe up to bring them back in a part you can still play, and put the Aim button on either side.",
+            "A game that still needs its title update says so before it starts, and reading your storage no longer holds the launcher up."},
         {"0.7.0",
             "Touch controls: play without a controller. A stick under each thumb, a smaller set in menus, and they leave the picture in cutscenes. Settings > In game > Touch controls.",
             "New, and only in Emergence Native: bot teammates in Horde for Gears of War 2 and 3. Switch it on from a game's Details page.",

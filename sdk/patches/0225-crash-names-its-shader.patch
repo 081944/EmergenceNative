@@ -1,0 +1,114 @@
+Subject: A crash inside the driver's compiler names its shaders
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: nine players' crash reports from Mali and Xclipse phones all end inside the driver while it
+ compiles a pipeline, and none says which. While a guest pipeline (or one of its library parts) is
+ compiled, the thread's name holds the first digits of its shaders' hashes, which the system's crash
+ record always includes: "v" or "p" and 14 digits for one shader's part, "1A8F95A/6F002DF" for a
+ whole pipeline, "c" for a compute form. Android and Linux only; two system calls per compile, none
+ per draw. EN_LOG_COMPILES=1 also logs a line before each compile, on every platform.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index ca3126c..64e9745 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -25,6 +25,9 @@
+ #else
+ #include <dlfcn.h>
+ #endif
++#if defined(__linux__)
++#include <sys/prctl.h>
++#endif
+ #include <filesystem>
+ #include <fstream>
+ #include <mutex>
+@@ -145,6 +148,54 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
+       render_target_cache_(render_target_cache),
+       guest_shader_vertex_stages_(guest_shader_vertex_stages) {}
+ 
++// SDK 0225: while the driver compiles a guest pipeline, the thread carries the shaders' hashes as
++// its name, so a crash inside the driver names them in the system's own crash record: "v" or "p" and
++// 14 digits for one shader's part, or the first 7 digits of both ("1A8F95A/6F002DF"), "c" for the
++// compute form of a vertex shader. Two system calls for a compile that takes milliseconds, nothing
++// per draw. EN_LOG_COMPILES=1 also writes a line to the log before each one.
++namespace {
++class EnCompileName {
++ public:
++  EnCompileName(const char* what, u64 vertex_hash, u64 pixel_hash) {
++    static const bool en_log = [] {
++      const char* v = std::getenv("EN_LOG_COMPILES");
++      return v && v[0] == '1';
++    }();
++    if (en_log) {
++      REXGPU_INFO("EN compile {}: vs {:016X} ps {:016X}", what, vertex_hash, pixel_hash);
++    }
++#if defined(__linux__)
++    char name[17];
++    if (vertex_hash && pixel_hash) {
++      std::snprintf(name, sizeof(name), "%07llX/%07llX",
++                    static_cast<unsigned long long>(vertex_hash >> 36),
++                    static_cast<unsigned long long>(pixel_hash >> 36));
++    } else {
++      std::snprintf(name, sizeof(name), "%c%014llX",
++                    what[0] == 'c' ? 'c' : (vertex_hash ? 'v' : 'p'),
++                    static_cast<unsigned long long>((vertex_hash | pixel_hash) >> 8));
++    }
++    named_ = prctl(PR_GET_NAME, before_, 0, 0, 0) == 0 && prctl(PR_SET_NAME, name, 0, 0, 0) == 0;
++#endif
++  }
++  ~EnCompileName() {
++#if defined(__linux__)
++    if (named_) {
++      prctl(PR_SET_NAME, before_, 0, 0, 0);
++    }
++#endif
++  }
++  EnCompileName(const EnCompileName&) = delete;
++  EnCompileName& operator=(const EnCompileName&) = delete;
++
++ private:
++#if defined(__linux__)
++  char before_[17] = {};
++  bool named_ = false;
++#endif
++};
++}  // namespace
++
+ void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
+   shader.AnalyzeUcode(ucode_disasm_buffer_,
+                       command_processor_.GetXenosSettings().dump_shaders.Get());
+@@ -4133,8 +4184,15 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+     if (library_link_if_ready || library_optimizing) {
+       return library_optimizing;
+     }
+-    create_result = dfn.vkCreateGraphicsPipelines(device, driver_pipeline_cache_, 1,
+-                                                  &pipeline_create_info, nullptr, &pipeline);
++    {
++      const EnCompileName en_name(
++          "pipeline", creation_arguments.vertex_shader->GetShader().GetUcodeDataHash(),
++          creation_arguments.pixel_shader
++              ? creation_arguments.pixel_shader->GetShader().GetUcodeDataHash()
++              : 0);
++      create_result = dfn.vkCreateGraphicsPipelines(device, driver_pipeline_cache_, 1,
++                                                    &pipeline_create_info, nullptr, &pipeline);
++    }
+     if (create_result == VK_SUCCESS && !creating_placeholder) {
+       BenchPipelineLibrary(pipeline_create_info);
+     }
+@@ -4480,9 +4538,13 @@ VkPipeline VulkanPipelineCache::GetLibraryPart(u32 part,
+   const VkDevice device = vulkan_device->GetDevice();
+   const auto create_start = std::chrono::steady_clock::now();
+   VkPipeline library = VK_NULL_HANDLE;
+-  if (dfn.vkCreateGraphicsPipelines(device, driver_pipeline_cache_, 1, &part_info, nullptr,
+-                                    &library) != VK_SUCCESS) {
+-    return VK_NULL_HANDLE;
++  {
++    const EnCompileName en_name("part", ids && part == 1 ? ids->vertex_hash : 0,
++                                ids && part == 2 ? ids->pixel_hash : 0);
++    if (dfn.vkCreateGraphicsPipelines(device, driver_pipeline_cache_, 1, &part_info, nullptr,
++                                      &library) != VK_SUCCESS) {
++      return VK_NULL_HANDLE;
++    }
+   }
+   if (!keep) {
+     // early_shaders_bake: made for the driver's cache only, and not counted for the log.

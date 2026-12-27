@@ -1,0 +1,105 @@
+Subject: EN_PRELOAD_HOLD=open: hold the frame's pages from its opening, not from the end of the preload
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: in a heavy Gears 3 frame about 10 small uploads still end the scene's render pass although
+ their pages were needed within the last 16 frames, which the preload covers. The preload's copies take
+ milliseconds; the title goes on writing its vertex ring, and a page written before the preload ends was
+ neither valid nor held. With the switch the pages are noted before the copies start, as the rule of
+ EN_PRELOAD_UPLOADS=2 intends. Pages older than 16 frames stay unheld. EN_UPLOAD_LOG=1 also counts the
+ pages written while the preload ran, with or without the switch, which tells whether this is the cause.
+ Default unchanged.
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index b730595..82bbfcd 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -492,11 +492,25 @@ u32 EnPreloadAge() {
+ // of a frame, were last needed, and every 5 s the addresses of one frame.
+ struct EnUploadLog {
+   u64 requests[5] = {}, pages[5] = {}, frames = 0;
++  u64 written_meanwhile = 0;  // SDK 0270
+   std::string one_frame;
+   u32 listed = 0;
+   std::chrono::steady_clock::time_point logged{};
+ };
+ EnUploadLog en_upload_log;
++// SDK 0270, EN_PRELOAD_HOLD=open: which pages count as valid for the frame is noted when the preload
++// begins, not when it is done. Its copies take milliseconds, and the title writes on: a page it wrote
++// in between was neither valid nor held, and went up again at its draw, in the middle of a render
++// pass, with what was most likely meant for a later frame.
++bool EnHoldFromOpen() {
++  static const bool on = [] {
++    const char* value = std::getenv("EN_PRELOAD_HOLD");
++    const bool open = value && !std::strcmp(value, "open");
++    if (open) REXGPU_INFO("EN preload hold: from the opening of the frame");
++    return open;
++  }();
++  return on;
++}
+ bool EnUploadLogOn() {
+   static const bool on = [] {
+     const char* value = std::getenv("EN_UPLOAD_LOG");
+@@ -520,9 +534,10 @@ void SharedMemory::PreloadWrittenPages() {
+     if (now - log.logged > std::chrono::seconds(5)) {
+       REXGPU_INFO("EN uploads at a draw 5 s, {} frames, requests (pages) by the frames since the page was last "
+                   "needed: 0-1 {} ({}), 2-16 {} ({}), 17-64 {} ({}), 65-254 {} ({}), longer or never {} ({}) | "
+-                  "one frame:{}",
++                  "{} pages written while the preload ran | one frame:{}",
+                   log.frames, log.requests[0], log.pages[0], log.requests[1], log.pages[1], log.requests[2],
+-                  log.pages[2], log.requests[3], log.pages[3], log.requests[4], log.pages[4], log.one_frame);
++                  log.pages[2], log.requests[3], log.pages[3], log.requests[4], log.pages[4], log.written_meanwhile,
++                  log.one_frame);
+       log = {};
+       log.logged = now;
+     }
+@@ -530,8 +545,13 @@ void SharedMemory::PreloadWrittenPages() {
+     log.listed = 0;
+   }
+   upload_ranges_.clear();
++  static std::vector<u64> en_valid_at_open;
++  const bool en_note_open = EnPreloadMode() >= 2 && (EnHoldFromOpen() || EnUploadLogOn());
+   {
+     auto lock = AcquireLock();
++    if (en_note_open) {
++      en_valid_at_open.assign(system_page_flags_valid_.begin(), system_page_flags_valid_.end());
++    }
+     const u32 blocks = static_cast<u32>(age.size() >> 6);
+     for (u32 i = 0; i < blocks; ++i) {
+       u64 invalid = ~system_page_flags_valid_[i];
+@@ -544,6 +564,9 @@ void SharedMemory::PreloadWrittenPages() {
+           if (age[page] > kEnPreloadUsualAge) {
+             en_not_held.push_back(page);
+           }
++          if (en_note_open) {
++            en_valid_at_open[i] |= static_cast<u64>(1) << bit;  // about to be uploaded
++          }
+           if (!upload_ranges_.empty() &&
+               upload_ranges_.back().first + upload_ranges_.back().second == page) {
+             ++upload_ranges_.back().second;
+@@ -563,8 +586,9 @@ void SharedMemory::PreloadWrittenPages() {
+     allocated = allocated && AllocateHostGPUMemory(range.first << page_size_log2_,
+                                                    range.second << page_size_log2_);
+   }
++  bool en_all_uploaded = allocated;
+   if (allocated && !upload_ranges_.empty()) {
+-    UploadRanges(upload_ranges_);
++    en_all_uploaded = UploadRanges(upload_ranges_);
+   }
+   {
+     if (!en_verify_bytes) {
+@@ -597,6 +621,15 @@ void SharedMemory::PreloadWrittenPages() {
+     }
+     std::copy(system_page_flags_valid_.begin(), system_page_flags_valid_.end(),
+               en_frame_valid->begin());
++    if (en_note_open && en_all_uploaded) {
++      for (size_t i = 0; i < en_valid_at_open.size(); ++i) {
++        en_upload_log.written_meanwhile +=
++            static_cast<u64>(std::popcount(en_valid_at_open[i] & ~(*en_frame_valid)[i]));
++        if (EnHoldFromOpen()) {
++          (*en_frame_valid)[i] |= en_valid_at_open[i];
++        }
++      }
++    }
+     for (u32 page : en_not_held) {
+       (*en_frame_valid)[page >> 6] &= ~(static_cast<u64>(1) << (page & 63));
+     }

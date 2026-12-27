@@ -4,6 +4,8 @@ usage: remote.py <step> [<step> ...]   steps: start a b up down left right walk:
 import sys, time
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 import adb_client as a, env
+import device_guard
+device_guard.retired("remote.py", "it sends key presses into whatever game is running")
 
 s = a.pick_device()
 # The game runs inside the Emergence Native app (process <app>:game, data in its gow3 folder).

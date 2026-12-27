@@ -1,0 +1,369 @@
+Subject: EN_FAST_PIXELS bit 64: pipelines with the texture number formats built in
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0238)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: a pixel shader asks for every texture read whether the channels are unsigned, signed, biased or
+ gamma, and reads a second, signed image in case they are. On a Mali-G720 taking all textures as plain
+ unsigned (bit 16, wrong picture) saved about 3.5 of 38 ms GPU time. With bit 64 the formats become
+ specialization constants of the pixel shader. A draw starts on the general pipeline, which reads them
+ from the constants as before; after 16 draws with the same formats the creation threads make the
+ pipeline once more with them built in, at the lowest priority, and the draw takes it when it is ready.
+ No draw waits or is left out for it. At most 8 per pipeline and 2000 in all; only with
+ gpu.vulkan.async_skip_draws. Not stored with the pipeline list; the driver's cache keeps them.
+ With the bit clear the shaders are byte for byte what they were.
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+index b800a17..9b74a39 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -1048,6 +1048,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+   spv::Id const_int_0_;
+   spv::Id const_int4_0_;
+   spv::Id const_uint_0_;
++
++  // SDK 0239, EN_FAST_PIXELS bit 64: the word of texture_swizzled_signs as a specialization constant
++  // (ids 0 to 7), chosen over the loaded one when the constant with id 8 is true.
++  spv::Id EnFormatWord(u32 word_index, spv::Id loaded_word);
++  spv::Id EnExtractFormat(spv::Id word, u32 offset, u32 count);
++  spv::Id en_formats_known_ = spv::NoResult;
++  spv::Id en_format_words_[8] = {};
+   spv::Id const_uint4_0_;
+   union {
+     struct {
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+index ea9443b..d46818b 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -214,6 +214,8 @@ void SPIRVShaderTranslator::StartTranslation() {
+   }
+   const_int4_0_ = builder_->makeCompositeConstant(type_int4, id_vector_temp_);
+   const_uint_0_ = builder_->makeUintConstant(0);
++  en_formats_known_ = spv::NoResult;
++  std::fill(std::begin(en_format_words_), std::end(en_format_words_), spv::NoResult);
+   id_vector_temp_.clear();
+   for (u32 i = 0; i < 4; ++i) {
+     id_vector_temp_.push_back(const_uint_0_);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+index f0cd54a..7bd7d72 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -406,6 +406,27 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
+   StoreResult(instr.result, result);
+ }
+ 
++spv::Id SPIRVShaderTranslator::EnFormatWord(u32 word_index, spv::Id loaded_word) {
++  if (en_formats_known_ == spv::NoResult) {
++    en_formats_known_ = builder_->makeBoolConstant(false, true);
++    builder_->addDecoration(en_formats_known_, spv::DecorationSpecId, 8);
++  }
++  spv::Id& word = en_format_words_[word_index];
++  if (word == spv::NoResult) {
++    word = builder_->makeUintConstant(0, true);
++    builder_->addDecoration(word, spv::DecorationSpecId, static_cast<int>(word_index));
++  }
++  return builder_->createTriOp(spv::OpSelect, type_uint, en_formats_known_, word, loaded_word);
++}
++
++spv::Id SPIRVShaderTranslator::EnExtractFormat(spv::Id word, u32 offset, u32 count) {
++  // Not every compiler works a bit field extract of a known value out beforehand.
++  return builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
++                               builder_->createBinOp(spv::OpShiftRightLogical, type_uint, word,
++                                                     builder_->makeUintConstant(offset)),
++                               builder_->makeUintConstant((UINT32_C(1) << count) - 1));
++}
++
+ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+     const ParsedTextureFetchInstruction& instr) {
+   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
+@@ -1099,17 +1120,22 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           spv::NoPrecision);
+       if (IsPixelShader() && (GetEnFastPixels() & 16)) {
+         swizzled_signs_word = const_uint_0_;  // SDK 0236
++      } else if (IsPixelShader() && (GetEnFastPixels() & 64)) {
++        swizzled_signs_word = EnFormatWord(fetch_constant_index >> 2, swizzled_signs_word);
+       }
+       u32 swizzled_signs_word_offset = 8 * (fetch_constant_index & 3);
++      const bool en_formats_built_in = IsPixelShader() && (GetEnFastPixels() & 64);  // SDK 0239
+ 
+       spv::Builder::TextureParameters texture_parameters = {};
+ 
+       if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD) {
+         spv::Id swizzled_signs_all_signed = builder_->createBinOp(
+             spv::OpIEqual, type_bool,
+-            builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, swizzled_signs_word,
+-                                  builder_->makeUintConstant(swizzled_signs_word_offset),
+-                                  builder_->makeUintConstant(8)),
++            en_formats_built_in
++                ? EnExtractFormat(swizzled_signs_word, swizzled_signs_word_offset, 8)
++                : builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, swizzled_signs_word,
++                                        builder_->makeUintConstant(swizzled_signs_word_offset),
++                                        builder_->makeUintConstant(8)),
+             builder_->makeUintConstant(std::to_underlying(xenos::TextureSign::kSigned) *
+                                        0b01010101));
+ 
+@@ -1172,10 +1198,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           u32 result_component_index;
+           while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
+             result_remaining_components &= ~(UINT32_C(1) << result_component_index);
+-            spv::Id result_component_sign = builder_->createTriOp(
+-                spv::OpBitFieldUExtract, type_uint, swizzled_signs_word,
+-                builder_->makeUintConstant(swizzled_signs_word_offset + 2 * result_component_index),
+-                const_uint_2);
++            const u32 en_sign_offset = swizzled_signs_word_offset + 2 * result_component_index;
++            spv::Id result_component_sign =
++                en_formats_built_in
++                    ? EnExtractFormat(swizzled_signs_word, en_sign_offset, 2)
++                    : builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, swizzled_signs_word,
++                                            builder_->makeUintConstant(en_sign_offset),
++                                            const_uint_2);
+             swizzled_signs[result_component_index] = result_component_sign;
+             spv::Id is_component_signed = builder_->createBinOp(
+                 spv::OpIEqual, type_bool, result_component_sign, const_uint_sign_signed);
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index 11f3d5f..64b3b77 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -143,6 +143,14 @@ class VulkanPipelineCache {
+   /** The driver's pipeline cache to its file, now; any thread (a host about to end the process
+    * without Shutdown). */
+   void SaveDriverPipelineCacheNow() { SaveDriverPipelineCache(); }
++  /**
++   * SDK 0239, EN_FAST_PIXELS bit 64: the pipeline ConfigurePipeline has just chosen, made once more
++   * with the number formats of the bound textures built in, when that one is ready; the given one
++   * until then. A combination drawn a few times is queued for the creation threads.
++   *
++   * @param formats SystemConstants::texture_swizzled_signs, only what the pixel shader samples.
++   */
++  VkPipeline EnSelectFormatPipeline(VkPipeline pipeline, const std::array<u32, 8>& formats);
+   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
+                                     const IPipelineLayoutProvider*& pipeline_layout_out,
+                                     bool* is_placeholder_out = nullptr) const;
+@@ -350,6 +358,8 @@ class VulkanPipelineCache {
+      * created whole, for later combinations; the pipeline itself is left alone. */
+     enum class LibraryMode : u8 { kNormal, kLinkIfReady, kOptimize, kBuildParts, kEarlyPart };
+     LibraryMode library_mode = LibraryMode::kNormal;
++    /** SDK 0239: eight format words, then 1 (the fragment stage's specialization constants). */
++    const std::array<u32, 9>* en_formats = nullptr;
+     /** kBuildParts: which shader libraries (bit 0 pre-rasterization, bit 1 fragment). */
+     u8 library_parts = 0b11;
+     /** kEarlyPart (BuildEarlyPart): one shader library of a shader handed over early; nothing
+@@ -638,6 +648,18 @@ class VulkanPipelineCache {
+   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
+ 
+   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
++  /** SDK 0239: pipelines with the texture formats built in, by the general one. */
++  struct EnFormatPipeline {
++    std::array<u32, 9> formats{};
++    u32 draws = 0;
++    bool requested = false;
++    std::pair<const PipelineDescription, Pipeline> pipeline;
++    explicit EnFormatPipeline(const PipelineDescription& description)
++        : pipeline(description, Pipeline()) {}
++  };
++  std::unordered_map<const Pipeline*, std::vector<std::unique_ptr<EnFormatPipeline>>>
++      en_format_pipelines_;
++  u32 en_format_pipelines_requested_ = 0;
+   /** Pairs of submission index and pipeline. */
+   std::deque<std::pair<u64, VkPipeline>> deferred_destroy_pipelines_;
+   std::mutex deferred_destroy_lock_;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 182af20..6c57dff 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -208,7 +208,7 @@ VulkanPipelineCache::~VulkanPipelineCache() {
+ bool VulkanPipelineCache::Initialize() {
+   if (GetEnFastPixels()) {
+     REXGPU_INFO("EN fast pixels: {} (1 mip level by the hardware, 2 fused, 4 plain multiply, 8 one "
+-                "sign check, 16 all unsigned, 32 half precision)", GetEnFastPixels());
++                "sign check, 16 all unsigned, 32 half precision, 64 formats built in)", GetEnFastPixels());
+   }
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+ 
+@@ -1237,6 +1237,17 @@ void VulkanPipelineCache::ReleaseEarlierMaps() {
+       if (pipeline != VK_NULL_HANDLE) {
+         deferred_destroy_pipelines_.emplace_back(submission, pipeline);
+       }
++      if (auto formats_it = en_format_pipelines_.find(&it->second);
++          formats_it != en_format_pipelines_.end()) {  // SDK 0239
++        for (const std::unique_ptr<EnFormatPipeline>& entry : formats_it->second) {
++          const VkPipeline made = entry->pipeline.second.pipeline.load(std::memory_order_acquire);
++          if (made != VK_NULL_HANDLE) {
++            deferred_destroy_pipelines_.emplace_back(submission, made);
++          }
++          en_format_pipelines_requested_ -= entry->requested && en_format_pipelines_requested_;
++        }
++        en_format_pipelines_.erase(formats_it);
++      }
+       it = pipelines_.erase(it);
+       ++pipelines_released;
+     }
+@@ -1344,6 +1355,16 @@ void VulkanPipelineCache::Shutdown() {
+   early_pixel_modifications_.clear();
+ 
+   last_pipeline_ = nullptr;
++  for (const auto& formats_pair : en_format_pipelines_) {  // SDK 0239
++    for (const std::unique_ptr<EnFormatPipeline>& entry : formats_pair.second) {
++      const VkPipeline made = entry->pipeline.second.pipeline.load(std::memory_order_acquire);
++      if (made != VK_NULL_HANDLE) {
++        dfn.vkDestroyPipeline(device, made, nullptr);
++      }
++    }
++  }
++  en_format_pipelines_.clear();
++  en_format_pipelines_requested_ = 0;
+   for (const auto& pipeline_pair : pipelines_) {
+     VkPipeline pipeline = pipeline_pair.second.pipeline.load(std::memory_order_acquire);
+     if (pipeline != VK_NULL_HANDLE) {
+@@ -2057,6 +2078,85 @@ bool VulkanPipelineCache::IsCreatingPipelines() const {
+   return startup_loading_ || !creation_queue_.empty() || creation_threads_busy_ != 0;
+ }
+ 
++VkPipeline VulkanPipelineCache::EnSelectFormatPipeline(VkPipeline pipeline,
++                                                       const std::array<u32, 8>& formats) {
++  // Queued pipelines are only made beside the game when draws may be left out; otherwise the end of
++  // the submission would wait for them.
++  static const bool usable = !creation_threads_.empty() &&
++                             command_processor_.GetVulkanSettings().async_skip_draws.Get();
++  if (!usable || !last_pipeline_ || !last_pipeline_->first.pixel_shader_hash) {
++    return pipeline;
++  }
++  // A combination seen in a few draws only is not worth a pipeline.
++  constexpr u32 kDrawsBeforeRequest = 16;
++  constexpr size_t kMaxPerPipeline = 8;
++  constexpr u32 kMaxPipelines = 2000;
++  static u64 draws = 0, draws_built_in = 0, draws_plain = 0, draws_gamma = 0;
++  static auto logged_at = std::chrono::steady_clock::now();
++  ++draws;
++  u32 any = 0, gamma = 0;
++  for (const u32 word : formats) {
++    any |= word;
++    gamma |= word & (word >> 1) & 0x55555555;  // TextureSign::kGamma is 3
++  }
++  draws_plain += !any;
++  draws_gamma += gamma != 0;
++  if ((draws & 1023) == 0) {
++    const auto now = std::chrono::steady_clock::now();
++    if (now - logged_at >= std::chrono::seconds(5)) {
++      REXGPU_INFO("EN format pipelines 5 s: {} draws, {} with the formats built in; {} all plain, {} "
++                  "with gamma; {} pipelines requested so far", draws, draws_built_in, draws_plain,
++                  draws_gamma, en_format_pipelines_requested_);
++      draws = draws_built_in = draws_plain = draws_gamma = 0;
++      logged_at = now;
++    }
++  }
++
++  auto& made = en_format_pipelines_[&last_pipeline_->second];
++  EnFormatPipeline* found = nullptr;
++  for (const std::unique_ptr<EnFormatPipeline>& entry : made) {
++    if (std::equal(formats.begin(), formats.end(), entry->formats.begin())) {
++      found = entry.get();
++      break;
++    }
++  }
++  if (!found) {
++    if (made.size() >= kMaxPerPipeline) {
++      return pipeline;
++    }
++    found = made.emplace_back(std::make_unique<EnFormatPipeline>(last_pipeline_->first)).get();
++    std::copy(formats.begin(), formats.end(), found->formats.begin());
++    found->formats[8] = VK_TRUE;
++  }
++  if (found->requested) {
++    const VkPipeline ready = found->pipeline.second.pipeline.load(std::memory_order_acquire);
++    if (ready == VK_NULL_HANDLE) {
++      return pipeline;
++    }
++    ++draws_built_in;
++    return ready;
++  }
++  if (++found->draws < kDrawsBeforeRequest || en_format_pipelines_requested_ >= kMaxPipelines) {
++    return pipeline;
++  }
++  found->requested = true;
++  PipelineCreationArguments arguments;
++  if (!TryGetPipelineCreationArgumentsForDescription(found->pipeline.first, &found->pipeline,
++                                                     arguments)) {
++    return pipeline;
++  }
++  ++en_format_pipelines_requested_;
++  arguments.en_formats = &found->formats;
++  arguments.priority = pipeline_priority::kPriorityLowest;
++  found->pipeline.second.is_placeholder.store(true, std::memory_order_release);
++  {
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    creation_queue_.push(arguments);
++  }
++  creation_request_cond_.notify_one();
++  return pipeline;
++}
++
+ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+     void* handle, VkPipeline& pipeline_out, const IPipelineLayoutProvider*& pipeline_layout_out,
+     bool* is_placeholder_out) const {
+@@ -3839,6 +3939,21 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+ 
+   std::array<VkPipelineShaderStageCreateInfo, 5> shader_stages;
+   u32 shader_stage_count = 0;
++  // SDK 0239: constants 0 to 7 are the words of texture_swizzled_signs, 8 says they are known.
++  static const std::array<VkSpecializationMapEntry, 9> en_format_entries = [] {
++    std::array<VkSpecializationMapEntry, 9> entries;
++    for (u32 i = 0; i < entries.size(); ++i) {
++      entries[i] = {i, static_cast<u32>(i * sizeof(u32)), sizeof(u32)};
++    }
++    return entries;
++  }();
++  VkSpecializationInfo en_format_info = {};
++  if (creation_arguments.en_formats) {
++    en_format_info.mapEntryCount = static_cast<u32>(en_format_entries.size());
++    en_format_info.pMapEntries = en_format_entries.data();
++    en_format_info.dataSize = sizeof(*creation_arguments.en_formats);
++    en_format_info.pData = creation_arguments.en_formats->data();
++  }
+ 
+   REX_ASSERT(creation_arguments.vertex_shader->IsTranslated());
+   if (!creation_arguments.vertex_shader->IsValid()) {
+@@ -3920,6 +4035,9 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+     }
+     shader_stage_fragment.module = creation_arguments.pixel_shader->GetShaderModule();
+     REX_ASSERT(shader_stage_fragment.module != VK_NULL_HANDLE);
++    if (creation_arguments.en_formats) {
++      shader_stage_fragment.pSpecializationInfo = &en_format_info;
++    }
+   } else {
+     if (edram_fragment_shader_interlock) {
+       shader_stage_fragment.module = depth_only_fragment_shader_;
+@@ -4339,7 +4457,8 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+     }
+     return true;
+   }
+-  if (pipeline_libraries_ && !creating_placeholder && use_dynamic_rendering) {
++  if (pipeline_libraries_ && !creating_placeholder && use_dynamic_rendering &&
++      !creation_arguments.en_formats) {
+     // A pipeline whose shader libraries are not there yet: with pipeline_libraries_parts_first
+     // the libraries are compiled here and linked (Turnip: the two parts cost what the whole
+     // pipeline costs). Without it the pipeline is compiled whole, as without libraries, and
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 49db2fa..8a37951 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -6740,6 +6740,21 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
+     return draw_fail("pipeline_lookup");
+   }
++  if (pixel_shader && (GetEnFastPixels() & 64)) {
++    // SDK 0239: the same words UpdateSystemConstantValues writes, of the pixel shader's textures.
++    std::array<u32, 8> formats{};
++    u32 textures_remaining = pixel_shader->GetUsedTextureMaskAfterTranslation();
++    if (textures_remaining) {
++      u32 texture_index;
++      while (rex::bit_scan_forward(textures_remaining, &texture_index)) {
++        textures_remaining &= ~(UINT32_C(1) << texture_index);
++        formats[texture_index >> 2] |=
++            static_cast<u32>(texture_cache_->GetActiveTextureSwizzledSigns(texture_index))
++            << (8 * (texture_index & 3));
++      }
++      pipeline = pipeline_cache_->EnSelectFormatPipeline(pipeline, formats);
++    }
++  }
+   if (current_guest_graphics_pipeline_ != pipeline) {
+     deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+     current_guest_graphics_pipeline_ = pipeline;

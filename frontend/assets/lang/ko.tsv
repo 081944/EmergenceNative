@@ -233,7 +233,6 @@ A folder named "	선택한 위치에 "
  folder inside it into content > your profile.	 폴더를 에뮬레이터의 content 아래 내 프로필 폴더에 복사하세요.
 Demo data	데모 데이터
 Sections	메뉴
-One app. Your own game files.	내 게임 파일로, 하나의 앱에서.
 Details	상세 정보
 Set your name	이름 정하기
 Player name, 	플레이어 이름, 
@@ -429,6 +428,10 @@ This copy of Gears of War 3 is a different pressing or version than this build w
 Not enough free space: the game needs {0} GB and {1} GB is free.	여유 공간이 부족합니다. 게임에 {0}GB가 필요하며 {1}GB가 남아 있습니다.
 A file changed or could not be read completely while copying: {0}	복사하는 동안 파일이 바뀌었거나 끝까지 읽지 못했습니다: {0}
 A copied file did not read back correctly ({0}). The device's storage may be failing or full. Your original files are unchanged.	복사한 파일을 확인할 수 없습니다({0}). 기기의 저장 공간이 부족하거나 저장 장치에 문제가 있을 수 있습니다. 원본 파일은 그대로입니다.
+Some of the game's files are damaged or have been changed (first one found: {0}). Emergence Native needs an unmodified copy of the disc. Make a fresh copy of your disc, then choose it again under Set up.	게임 파일 일부가 손상되었거나 변경되었습니다(처음 발견된 파일: {0}). Emergence Native에는 변경되지 않은 디스크 사본이 필요합니다. 보유한 디스크의 사본을 새로 만든 다음 ‘설치 설정’에서 다시 선택하세요.
+Some files of this copy differ from the disc's own list ({1} in all, the first is {0}). The game may stop or misbehave where they are used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	이 사본의 일부 파일이 디스크 자체 목록과 다릅니다(총 {1}개, 첫 번째 파일: {0}). 이 파일을 사용하는 부분에서 게임이 멈추거나 제대로 작동하지 않을 수 있습니다. 교체하려면 게임을 제거한 다음(저장 데이터는 유지할 수 있습니다) 보유한 디스크의 새 사본으로 다시 설치하세요.
+Files of one or more languages differ from the disc's own list ({1} in all, the first is {0}). The game may stop with a disc error when one of those languages is used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	하나 이상의 언어 파일이 디스크 자체 목록과 다릅니다(총 {1}개, 첫 번째 파일: {0}). 해당 언어를 사용하면 게임이 디스크 오류로 멈출 수 있습니다. 교체하려면 게임을 제거한 다음(저장 데이터는 유지할 수 있습니다) 보유한 디스크의 새 사본으로 다시 설치하세요.
+Installed, but some files differ	설치되었지만 일부 파일이 다릅니다
 Unknown extra content.	알 수 없는 추가 콘텐츠입니다.
 Install Gears of War 3 first; extra content is added to the installed game.	보유한 추가 콘텐츠를 사용하려면 먼저 Gears of War 3를 설치하세요.
 That file can no longer be read. Pick it again.	이 파일을 더 이상 읽을 수 없습니다. 다시 선택하세요.
@@ -1106,7 +1109,7 @@ Rumble 	진동
  effects	 효과
 Overlay on the left	패널을 왼쪽에
 Lower screen dims	아래 화면이 어두워짐
-Quick keys on Select	Select 빠른 키
+Quick keys on %s	%s 빠른 키
 No name yet	아직 이름 없음
 Sharing: 	공유: 
 Fix or report	해결 또는 신고
@@ -1162,7 +1165,6 @@ Each controller is its own player. Off: every controller plays as player 1. Used
 What the second screen does during a game	게임 중 두 번째 화면의 동작
 Goes black	검게 표시
 Hold Select in a game: right stick for brightness, bumpers for volume	게임 중 Select를 길게 누르기: 오른쪽 스틱으로 밝기, 범퍼로 음량 조절
-In a game, hold Select and push the right stick up or down for brightness, or press the right or left bumper for volume up or down. A short press of Select still goes to the game.	게임 중 Select를 길게 누른 채 오른쪽 스틱을 위아래로 밀면 밝기가 조절되고, 오른쪽 또는 왼쪽 범퍼를 누르면 음량이 커지거나 작아집니다. Select를 짧게 누르면 평소처럼 게임에 전달됩니다.
 Help improve the ports	포팅 개선 돕기
 Anonymous. Everything: a player count, and after you play frame rates, slow moments and your chip. Count only: the player count. No account, no saves, no names.	익명으로 전송됩니다. 전체: 플레이어 수 집계와 플레이 후의 프레임률, 느려진 구간, 내 칩 정보. 집계만: 플레이어 수 집계. 계정, 저장 데이터, 이름은 포함되지 않습니다.
 Broken picture, a game closing, slow play: pick one and get a fix	화면 깨짐, 게임 종료, 느린 실행: 하나를 골라 해결 방법을 확인하세요
@@ -1343,6 +1345,16 @@ Higher turns faster for the same thumb movement	높을수록 같은 엄지 움�
 A stick appears under each thumb: left to move, right to look. Flick the weapons button to change weapon. Tap the left stick twice to click it.	각 엄지 아래에 스틱이 나타납니다. 왼쪽은 이동, 오른쪽은 시점입니다. 무기 버튼을 튕기면 무기가 바뀝니다. 왼쪽 스틱을 두 번 탭하면 스틱 클릭입니다.
 In menus only the stick, A, B, X and Y show: the stick moves, A chooses and B goes back. The tags on the top edge are the session panel, Pause and Scores.	메뉴에서는 스틱과 A, B, X, Y만 표시됩니다. 스틱으로 이동하고 A로 선택, B로 뒤로 갑니다. 위쪽 가장자리의 탭은 세션 패널, 일시정지, 점수입니다.
 40 is the recommended step up: smoother, more battery, and it needs a 120 Hz screen. 60 is experimental and demanding: only the strongest chips hold it, and the device runs hot. Go back to 30 if anything moves at the wrong speed. Used from the next start	40이 권장 단계입니다. 더 부드럽고 배터리를 더 쓰며 120Hz 화면이 필요합니다. 60은 실험적이고 부담이 큽니다. 가장 강력한 칩만 유지할 수 있고 기기가 뜨거워집니다. 움직임 속도가 이상하면 30으로 되돌리세요. 다음 시작부터 적용됩니다
+Mali graphics chips can play now. Support is new and ongoing: in our tests a fast tablet runs the games at about 20 to 30 frames per second, and more speed is on the way.	이제 Mali 그래픽 칩에서도 플레이할 수 있습니다. 지원은 막 시작되어 계속 진행 중입니다. 테스트에서 빠른 태블릿은 초당 약 20~30프레임으로 게임을 실행했으며, 속도는 더 좋아질 예정입니다.
+Gears of War has the 40 and 60 frame rates too, so all four games offer them on their Details page. 60 is demanding and not steady everywhere.	Gears of War에도 40과 60 프레임 속도가 추가되어, 이제 네 게임 모두 상세 정보 페이지에서 선택할 수 있습니다. 60은 부담이 크며 모든 곳에서 안정적이지는 않습니다.
+Achievements have a new card: it breaks out of the ground, with a sound of its own.	도전 과제 카드가 새로워졌습니다. 고유한 소리와 함께 땅을 뚫고 나옵니다.
+Choose your own buttons for brightness and volume, back paddles included: Settings > In game > Quick keys.	밝기와 음량에 쓸 버튼을 직접 고르세요. 후면 패들도 됩니다: 설정 > 게임 중 > 빠른 키.
+Interface size makes the launcher larger or smaller, and tablets are fitted by themselves.	인터페이스 크기로 런처를 키우거나 줄일 수 있으며, 태블릿에서는 자동으로 맞춰집니다.
+In the Library, Select changes your name. LB and RB now go around at the ends of the menu.	라이브러리에서 Select로 이름을 바꿀 수 있습니다. LB와 RB는 이제 메뉴 끝에서 처음으로 돌아갑니다.
+Gears of War: Judgment: lights no longer shine through walls.	Gears of War: Judgment: 빛이 더 이상 벽을 뚫고 비치지 않습니다.
+Gears of War 3: flashes of broken picture in cutscenes are fixed, and Horde bots come as different characters.	Gears of War 3: 컷신에서 화면이 순간적으로 깨지던 문제가 해결되었고, 호드 봇이 서로 다른 캐릭터로 나옵니다.
+Touch controls: swipe up to bring them back in a part you can still play, and put the Aim button on either side.	터치 조작: 아직 조작할 수 있는 장면에서는 위로 밀어 다시 표시할 수 있고, 조준 버튼을 원하는 쪽에 둘 수 있습니다.
+A game that still needs its title update says so before it starts, and reading your storage no longer holds the launcher up.	타이틀 업데이트가 아직 필요한 게임은 시작 전에 알려 주며, 저장소를 읽는 동안 런처가 멈추지 않습니다.
 Touch controls: play without a controller. A stick under each thumb, a smaller set in menus, and they leave the picture in cutscenes. Settings > In game > Touch controls.	터치 컨트롤: 컨트롤러 없이 플레이하세요. 각 엄지 아래에 스틱이 나타나고, 메뉴에서는 간소한 구성이 되며, 컷신에서는 화면에서 사라집니다. 설정 > 게임 중 > 터치 컨트롤.
 New, and only in Emergence Native: bot teammates in Horde for Gears of War 2 and 3. Switch it on from a game's Details page.	Emergence Native에만 있는 새 기능: Gears of War 2와 3의 호드 봇 팀원. 게임의 세부 정보 페이지에서 켜세요.
 New frame rates for Gears of War 2 and 3 on each game's Details page: 40 is the recommended step up, 60 is experimental and demanding.	각 게임의 상세 정보 페이지에 Gears of War 2와 3의 새 프레임 속도가 추가되었습니다. 40이 권장 단계이고, 60은 실험적이며 부담이 큽니다.
@@ -1368,7 +1380,7 @@ Bot	봇
 Your Horde squad: you and four bot teammates	호드 분대: 나와 봇 팀원 네 명
 Hold one you ticked yourself to untick it.	직접 체크한 항목은 길게 눌러 체크를 해제하세요.
 Swipe to move  ·  Tap to choose	밀어서 이동  ·  탭해서 선택
-In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Pause and Scores.	메뉴에서는 화면 전체가 컨트롤입니다. 밀어서 이동하고 탭해서 선택하세요. B, X, Y는 오른쪽 가장자리에, 범퍼와 트리거는 위쪽에 있습니다. 위쪽 가장자리의 탭은 세션 패널, 일시정지, 점수입니다.
+In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Start and Scores.	메뉴에서는 화면 전체가 컨트롤입니다. 밀어서 이동하고 탭해서 선택하세요. B, X, Y는 오른쪽 가장자리에, 범퍼와 트리거는 위쪽에 있습니다. 위쪽 가장자리의 탭은 세션 패널, Start, 점수입니다.
 Added DLC support: the All Fronts Collection for Gears of War 2, and RAAM's Shadow, Horde Command Pack, Versus Booster, Fenix Rising and Forces of Nature for Gears of War 3.	DLC 지원 추가: Gears of War 2의 All Fronts Collection, Gears of War 3의 RAAM's Shadow, Horde Command Pack, Versus Booster, Fenix Rising, Forces of Nature.
 Your DLC files are found on your storage by themselves and added in one press.	DLC 파일을 저장소에서 자동으로 찾아 한 번에 추가합니다.
 by {0}	{0} 제작
@@ -1394,3 +1406,87 @@ Found on this device. It installs by itself when the one before it is done.	이 
 {0} is installing. Set this one up when it finishes.	{0} 설치가 진행 중입니다. 끝난 뒤에 이 게임을 설정하세요.
 {0} is installing. This one is next and starts by itself.	{0} 설치가 진행 중입니다. 이 게임은 다음 순서이며 자동으로 시작됩니다.
 Next in line	다음 순서
+Known problem on this graphics chip	이 그래픽 칩에서 알려진 문제
+{0} can stop a few seconds after it starts on {1}. We have no fix yet. The device's own graphics driver, under Settings > Graphics driver, may help; that is not confirmed. If the game stops, please send the report.	{1}에서는 {0}이(가) 시작하고 몇 초 뒤에 멈출 수 있습니다. 아직 해결책이 없습니다. 설정 > 그래픽 드라이버에서 기기 자체 그래픽 드라이버를 선택하면 도움이 될 수 있지만, 확인된 것은 아닙니다. 게임이 멈추면 보고서를 보내 주세요.
+60 is not steady everywhere: heavy cutscenes and some areas can drop to about 40.	60은 모든 곳에서 안정적이지 않습니다. 무거운 컷신과 일부 지역에서는 약 40까지 떨어질 수 있습니다.
+Not tested in network play above 30.	30보다 높은 설정은 네트워크 플레이에서 테스트되지 않았습니다.
+With anti-aliasing on, a 720p picture did not fit into the Xbox 360's 10 MB of fast video memory. Games drew it in slices.	안티에일리어싱을 켜면 720p 화면은 Xbox 360의 10MB 고속 비디오 메모리에 다 들어가지 않았습니다. 그래서 게임은 화면을 여러 조각으로 나눠 그렸습니다.
+Most shaders for a new area are built while the level loads, before you walk in.	새 구역의 셰이더는 대부분 레벨을 불러오는 동안, 들어가기 전에 미리 준비됩니다.
+On many Snapdragon devices, Emergence Native draws through Nexus, our own tuned build of the open-source Turnip driver.	많은 Snapdragon 기기에서 Emergence Native는 오픈소스 드라이버 Turnip을 직접 다듬은 Nexus로 화면을 그립니다.
+The original games ran at 30 frames per second. On strong devices you can choose 40 or 60 on each game's Details page.	원작 게임은 초당 30프레임으로 실행되었습니다. 성능이 좋은 기기에서는 각 게임의 세부 정보 페이지에서 40이나 60을 고를 수 있습니다.
+A busy scene can take more than 4,000 separate drawing commands, and the next frame needs them all again.	복잡한 장면은 그리기 명령이 4,000개 넘게 필요하고, 다음 프레임에서 그 모두가 다시 필요합니다.
+Gears of War 3 alone comes with more than 15,000 shader versions to prepare for your graphics chip.	Gears of War 3 하나에만 그래픽 칩에 맞춰 준비할 셰이더 버전이 15,000개가 넘습니다.
+The first game's "Mad World" advert was directed by Joseph Kosinski, who later made Top Gun: Maverick.	첫 번째 게임의 "Mad World" 광고는 훗날 Top Gun: Maverick을 만든 조지프 코신스키가 연출했습니다.
+Gears of War began as Unreal Warfare, a larger game built around vehicles. Its enemies were called Geists before they became the Locust.	Gears of War는 탈것 중심의 더 큰 게임 Unreal Warfare에서 시작했습니다. 적들은 로커스트가 되기 전에 가이스트(Geist)로 불렸습니다.
+The cover system was inspired by the 2003 game kill.switch, and the camera behind the shoulder by Resident Evil 4.	엄폐 시스템은 2003년 게임 kill.switch에서, 어깨 너머 시점은 Resident Evil 4에서 영감을 받았습니다.
+The roadie run gets its name from the crouched run of stage crews at a concert.	몸을 낮추고 달리는 로디 런은 공연장에서 몸을 숙이고 뛰는 무대 스태프(로디)에게서 이름을 따왔습니다.
+Epic showed Microsoft how Gears of War would look with only 256 MB of memory. The Xbox 360 shipped with 512 MB.	에픽은 메모리가 256MB뿐일 때 Gears of War가 어떻게 보일지 마이크로소프트에 보여 주었습니다. Xbox 360은 512MB로 출시되었습니다.
+Kevin Riepl wrote the first game's music. Steve Jablonsky scored Gears of War 2, 3 and Judgment.	첫 번째 게임의 음악은 케빈 리플이 썼습니다. Gears of War 2, 3와 Judgment의 음악은 스티브 자블론스키가 맡았습니다.
+Horde began in Gears of War 2: up to five players against fifty waves.	호드는 Gears of War 2에서 시작되었습니다. 최대 다섯 명이 쉰 번의 웨이브에 맞섭니다.
+John DiMaggio, the voice of Marcus Fenix, is also the voice of Bender in Futurama.	마커스 피닉스의 영어 목소리를 맡은 존 디마지오는 퓨처라마의 벤더 목소리이기도 합니다.
+Lester Speight, the voice of Cole, was already known as Terry Tate, the "Office Linebacker" of a series of adverts.	콜의 영어 목소리를 맡은 레스터 스파이트는 이미 광고 시리즈의 "Office Linebacker" 테리 테이트로 유명했습니다.
+Michael Gough voices Anthony, Benjamin and Clayton Carmine.	앤서니, 벤저민, 클레이턴 카마인의 영어 목소리는 모두 마이클 고프입니다.
+Karen Traviss, who wrote the story of Gears of War 3, also wrote five Gears novels.	Gears of War 3의 이야기를 쓴 캐런 트래비스는 Gears 소설도 다섯 권 썼습니다.
+About a year after Emergence Day, the COG turned the Hammer of Dawn on Sera's own cities to keep them from the Locust.	엠어전스 데이 약 1년 뒤, COG는 로커스트에게 넘기지 않으려고 세라의 도시들에 새벽의 망치를 쏘았습니다.
+Jacinto stood on a granite plateau the Locust struggled to tunnel through. That made it the COG's last stronghold.	자신토는 로커스트가 뚫기 힘든 화강암 고원 위에 있었습니다. 그래서 COG의 마지막 거점이 되었습니다.
+Dom's wife Maria left home four years after Emergence Day and vanished. He spent ten years looking for her.	돔의 아내 마리아는 엠어전스 데이 4년 뒤 집을 나가 사라졌습니다. 돔은 10년 동안 그녀를 찾아다녔습니다.
+Myrrah made RAAM Uzil, the Horde's highest general, and demoted Sraak to RAAM's old rank of Vold. RAAM had begun as a Maag, the lowest rank of all.	미라는 램을 호드의 최고 장군인 우질로 삼고, 스라크를 램의 옛 계급인 볼드로 강등했습니다. 램은 가장 낮은 계급인 마그(Maag)에서 시작했습니다.
+Major Helena Stroud, Anya's mother, was killed at Aspho Fields.	애냐의 어머니 헬레나 스트라우드 소령은 애스포 필즈에서 전사했습니다.
+Sergeant Alex Brand joins Delta in the comics. She went to boot camp at eighteen and made sergeant within six months.	알렉스 브랜드 병장은 만화에서 델타 분대에 합류합니다. 열여덟에 신병 훈련소에 들어가 여섯 달 만에 병장이 되었습니다.
+Sofia Hendrik was a journalist before she joined the army. She was training for the Onyx Guard when the Locust attacked Halvo Bay.	소피아 헨드릭은 군에 들어가기 전 기자였습니다. 로커스트가 할보 베이를 공격했을 때 오닉스 근위대가 되기 위해 훈련 중이었습니다.
+A day on Sera lasts 26 hours. Years are counted from Emergence Day.	세라의 하루는 26시간입니다. 연도는 엠어전스 데이를 기준으로 셉니다.
+On Emergence Day the Locust attacked cities all over Sera. About a quarter of humanity was dead within 26 hours.	엠어전스 데이에 로커스트는 세라 전역의 도시를 공격했습니다. 26시간 만에 인류의 약 4분의 1이 목숨을 잃었습니다.
+The Stranded are survivors who refuse to live under the COG. Many never forgave it for the Hammer of Dawn strikes.	스트랜디드는 COG 아래에서 살기를 거부한 생존자들입니다. 많은 이들이 새벽의 망치 공격을 끝내 용서하지 않았습니다.
+COG soldiers are called Gears: each one is a working part of the larger machine.	COG의 병사들은 기어, 곧 톱니바퀴라고 불립니다. 저마다 거대한 기계를 움직이는 부품이라는 뜻입니다.
+Press reload again as the marker crosses the bright zone for a faster reload and extra damage. Miss it, and the gun jams for a moment.	표시가 밝은 구간을 지날 때 재장전을 한 번 더 누르면 더 빨리 장전되고 피해도 늘어납니다. 놓치면 총이 잠시 걸립니다.
+A grenade thrown into an emergence hole closes it, and no more Locust can climb out.	출현 구멍에 수류탄을 던지면 구멍이 막혀 로커스트가 더는 올라오지 못합니다.
+The Hammer of Dawn fires from orbit. It works only outdoors, and only while its satellites are overhead.	새벽의 망치는 궤도에서 발사됩니다. 실외에서만, 그리고 위성이 머리 위에 있을 때만 쓸 수 있습니다.
+Thirty COG tags are hidden in this game. A red skull and cog painted on a wall means one is close by.	이 게임에는 COG 인식표 서른 개가 숨겨져 있습니다. 벽에 그려진 붉은 해골 톱니바퀴는 인식표가 가까이 있다는 뜻입니다.
+Berserkers are the females of the Locust. They are blind and hunt by sound and smell.	버서커는 로커스트의 암컷입니다. 앞을 보지 못하며 소리와 냄새로 사냥합니다.
+At Ephyra, Marcus was sent to destroy a bridge and left to save his father instead. Colonel Hoffman's testimony helped send him to prison.	에피라에서 마커스는 다리를 파괴하라는 명령을 받았지만 아버지를 구하러 떠났습니다. 호프먼 대령의 증언은 그를 감옥으로 보내는 데 한몫했습니다.
+Judgment is told as testimony: Kilo Squad is on trial for firing an experimental Lightmass Missile against orders.	Judgment는 증언 형식으로 진행됩니다. 킬로 분대는 명령을 어기고 실험용 라이트매스 미사일을 쏜 혐의로 재판을 받습니다.
+The Riftworm sank whole cities from below, Ilima among them. Delta stopped it from the inside, by cutting its hearts.	리프트웜은 땅 밑에서 일리마를 비롯한 도시들을 통째로 가라앉혔습니다. 델타 분대는 안에서 심장들을 끊어 이를 멈췄습니다.
+RAAM chose Skorge as his successor. Skorge became Uzil while staying Ketor, leading both the Horde's army and its religion.	램은 스코지를 후계자로 골랐습니다. 스코지는 케토르이면서 우질이 되어 호드의 군대와 종교를 함께 이끌었습니다.
+Adam Fenix's device on Azura destroyed Imulsion and the Lambent, and killed Adam, who was infected. The Locust were only sealed in crystal, and 25 years later they returned as the Swarm.	아주라에서 작동한 애덤 피닉스의 장치는 이멀전과 램버트를 없앴고, 감염되어 있던 애덤의 목숨도 앗아 갔습니다. 로커스트는 결정 속에 봉인되었을 뿐이었고, 25년 뒤 스웜으로 돌아왔습니다.
+Queen Myrrah looks entirely human. She first made contact with Adam Fenix about five years before Emergence Day.	여왕 미라는 완전히 인간처럼 보입니다. 그녀는 엠어전스 데이 약 5년 전에 애덤 피닉스와 처음 접촉했습니다.
+The Locust left after Azura were sealed in crystal shells the COG could not destroy, so it buried them by the thousands.	아주라 이후 남은 로커스트는 COG가 파괴할 수 없는 결정 껍질에 갇혀 있었고, COG는 이를 수천 구씩 묻었습니다.
+Anya Stroud became First Minister of the rebuilt COG, and JD Fenix is her son with Marcus. She died when he was about seven.	애냐 스트라우드는 재건된 COG의 총리가 되었고, JD 피닉스는 그녀와 마커스의 아들입니다. 그녀는 그가 일곱 살쯤일 때 세상을 떠났습니다.
+Support for this graphics chip is new	이 그래픽 칩은 지원이 시작된 지 얼마 되지 않았습니다
+The games can run on {0} now, but slower than on the Snapdragon chips they were built for. Start with Low graphics. Heavy scenes can fall below 30 frames per second, and there can be faults in the picture. If something goes wrong, tell us.	이제 {0}에서도 게임을 실행할 수 있지만, 원래 대상인 Snapdragon 칩보다 느립니다. 그래픽은 낮음으로 시작하세요. 무거운 장면은 초당 30프레임 아래로 떨어질 수 있고 화면에 오류가 보일 수 있습니다. 문제가 생기면 알려 주세요.
+The games need a graphics chip from the Adreno or Mali families. This device has {0}; there the picture may stay black, or the game may stop at start.	게임에는 Adreno 또는 Mali 계열의 그래픽 칩이 필요합니다. 이 기기의 칩은 {0}이며, 화면이 검게 남거나 시작할 때 게임이 멈출 수 있습니다.
+{0} could not start	{0}을(를) 시작할 수 없습니다
+The graphics driver did not start. Choose another one under Settings > Graphics driver and try again. Your game files and saves are fine.	그래픽 드라이버가 시작되지 않았습니다. 설정 > 그래픽 드라이버에서 다른 드라이버를 고르고 다시 시도하세요. 게임 파일과 저장 데이터는 문제없습니다.
+With the graphics driver in use, {0} cannot do something the games need. Your game files and saves are fine.	지금 쓰는 그래픽 드라이버로는 {0}에서 게임에 필요한 기능을 쓸 수 없습니다. 게임 파일과 저장 데이터는 문제없습니다.
+Missing: {0}	없는 기능: {0}
+Emergence Native is tested on the AYN Thor. Other Snapdragon devices with Adreno graphics should work, some at lower settings. Support for Mali graphics chips is new.	Emergence Native는 AYN Thor에서 테스트합니다. Adreno 그래픽을 탑재한 다른 Snapdragon 기기에서도 실행될 가능성이 높으며, 일부는 설정을 낮춰야 합니다. Mali 그래픽 칩은 지원이 시작된 지 얼마 되지 않았습니다.
+Our own graphics drivers take their names from the world of the games: Nexus, for Adreno 6xx and 7xx chips, and Hollow, for the Adreno 830.	우리가 직접 만든 그래픽 드라이버는 게임 속 세계에서 이름을 따왔습니다. Adreno 6xx와 7xx 칩용 Nexus, Adreno 830용 Hollow입니다.
+Mali graphics chips are new to Emergence Native. On them the games draw through the graphics driver that came with your device.	Mali 그래픽 칩은 Emergence Native에서 새로 지원됩니다. 이 칩에서는 기기에 원래 들어 있는 그래픽 드라이버로 게임을 그립니다.
+Swipe up for controls	위로 밀어 조작 버튼 표시
+Hide controls	조작 버튼 숨기기
+Aim button	조준 버튼
+Beside Fire, or on the left over the stick, where a controller's left trigger is	발사 옆, 또는 컨트롤러의 왼쪽 트리거 자리인 스틱 위 왼쪽
+Interface size	인터페이스 크기
+How large the launcher's cards, menus and words are. Auto fits tablets and large screens by itself	런처의 카드, 메뉴, 글자 크기입니다. 자동은 태블릿과 큰 화면에 알아서 맞춥니다
+Change volume and brightness without leaving the game: hold %s, then press one of the keys shown here.	게임을 나가지 않고 음량과 밝기를 조절하세요. %s 버튼을 누른 채 여기에 표시된 키를 누릅니다.
+Hold button	누르고 있을 버튼
+Brightness up	밝기 올리기
+Brightness down	밝기 내리기
+Volume up	음량 올리기
+Volume down	음량 내리기
+D-pad	십자 키
+Button	버튼
+Hold %s in a game. Brightness: %s. Volume: %s	게임 중 %s 길게 누르기. 밝기: %s. 음량: %s
+Choose your own buttons. Used from the next start of a game.	원하는 버튼을 고르세요. 다음에 게임을 시작할 때부터 적용됩니다.
+Keep it pressed, then use one of the four below. A short press on its own still goes to the game	누른 채로 아래 네 가지 중 하나를 사용하세요. 짧게 한 번 누르면 평소처럼 게임에 전달됩니다
+Back paddles work when your device or controller sends them as buttons of their own. Some have a setting for that. A paddle set to copy another button, such as A, looks the same as that button here.	후면 패들은 기기나 컨트롤러가 별도의 버튼으로 보낼 때 사용할 수 있습니다. 일부 기기에는 이에 대한 설정이 있습니다. A처럼 다른 버튼을 복사하도록 설정된 패들은 여기서 그 버튼과 구별되지 않습니다.
+Back to standard	기본값으로 되돌리기
+Select, the right stick and the bumpers	Select, 오른쪽 스틱, 범퍼
+Press the button you want	원하는 버튼을 누르세요
+A button or a back paddle.	버튼 또는 후면 패들.
+A button, a back paddle, the D-pad, a trigger or a stick push.	버튼, 후면 패들, 십자 키, 트리거 또는 스틱 밀기.
+Home and Back can't be used. Press another button.	홈과 뒤로 버튼은 사용할 수 없습니다. 다른 버튼을 누르세요.
+This one has to be a button or a back paddle.	여기에는 버튼이나 후면 패들만 쓸 수 있습니다.
+That is the hold button. Choose another hold button first.	그 버튼은 누르고 있을 버튼입니다. 먼저 누르고 있을 버튼을 다른 것으로 바꾸세요.
+%s was in use, so %s is now %s.	%s: 이미 사용 중이어서 %s 키가 이제 %s(으)로 바뀌었습니다.
+Left paddle	왼쪽 패들
+Right paddle	오른쪽 패들

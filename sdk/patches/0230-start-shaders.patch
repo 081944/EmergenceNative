@@ -1,0 +1,123 @@
+Subject: EN_START_SHADERS: without pipeline libraries, translate only what the start builds
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0228)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: without pipeline libraries the start makes the first 256 stored pipelines (0184), but every
+ stored shader was translated and given to the driver first (Gears 3 on a Mali-G720: 448 MiB in the
+ driver after 7 s, a third of the way through). Off when unset. With 1 the choice comes first, by the
+ same order, and only its shaders are translated; a draw translates the others when it needs them.
+ The stored list on disk is left whole. Logs one line.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index a247476..2c8a7de 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -608,6 +608,88 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+     }
+   }
+ 
++  // EN SDK 0230: without pipeline libraries only the first stored_pipelines_without_libraries
++  // pipelines are made at start, yet every stored shader was translated and given to the driver
++  // before that choice (Gears 3 on a Mali-G720: 448 MiB in the driver with a third of them done).
++  // With EN_START_SHADERS=1 the choice comes first, by the same order, and only what it needs is
++  // translated; a draw translates the rest when it first needs them. The stored list itself is
++  // left whole.
++  std::vector<PipelineStoredDescription> start_descriptions;
++  bool start_descriptions_only = false;
++  {
++    const i32 start_cap =
++        command_processor_.GetVulkanSettings().stored_pipelines_without_libraries.Get();
++    const char* const start_env = std::getenv("EN_START_SHADERS");
++    if (start_env && start_env[0] == '1' && !pipeline_libraries_ && start_cap >= 0 &&
++        pipeline_stored_descriptions.size() > static_cast<size_t>(start_cap)) {
++      start_descriptions_only = true;
++      std::vector<std::pair<decltype(PipelineCreationArguments::priority), size_t>> order;
++      order.reserve(pipeline_stored_descriptions.size());
++      for (size_t i = 0; i < pipeline_stored_descriptions.size(); ++i) {
++        const PipelineDescription& description = pipeline_stored_descriptions[i].description;
++        if (shaders_.find(description.vertex_shader_hash) == shaders_.end()) {
++          continue;
++        }
++        const VulkanShader* pixel_shader = nullptr;
++        if (description.pixel_shader_hash) {
++          auto pixel_shader_it = shaders_.find(description.pixel_shader_hash);
++          if (pixel_shader_it == shaders_.end()) {
++            continue;
++          }
++          VulkanShader& shader = *pixel_shader_it->second;
++          if (!shader.IsUcodeAnalyzed()) {
++            shader.AnalyzeUcode(ucode_disasm_buffer_,
++                                command_processor_.GetXenosSettings().dump_shaders.Get());
++          }
++          pixel_shader = &shader;
++        }
++        u32 bound_rts = 0;
++        for (u32 rt = 0; rt < xenos::kMaxColorRenderTargets; ++rt) {
++          if (description.render_targets[rt].color_write_mask) {
++            bound_rts |= UINT32_C(1) << rt;
++          }
++        }
++        order.emplace_back(pipeline_priority::CalculatePipelinePriority(
++                               bound_rts, pixel_shader ? pixel_shader->GetWritesColorTargets() : 0,
++                               pixel_shader ? pixel_shader->IsDepthWritten()
++                                            : description.depth_write_enable != 0),
++                           i);
++      }
++      std::stable_sort(order.begin(), order.end(),
++                       [](const auto& a, const auto& b) { return a.first > b.first; });
++      // Descriptions that differ only in the draw-time state are one pipeline.
++      std::unordered_map<PipelineDescription, bool, PipelineDescription::Hasher> chosen;
++      const size_t all_translations = shader_translations_needed.size();
++      shader_translations_needed.clear();
++      for (const auto& [priority, index] : order) {
++        if (start_descriptions.size() >= static_cast<size_t>(start_cap)) {
++          break;
++        }
++        const PipelineStoredDescription& stored = pipeline_stored_descriptions[index];
++        PipelineDescription description = stored.description;
++        if (dynamic_draw_state_) {
++          NormalizeForDynamicDrawState(description);
++        }
++        if (!chosen.emplace(description, true).second) {
++          continue;
++        }
++        start_descriptions.push_back(stored);
++        shader_translations_needed.emplace(description.vertex_shader_hash,
++                                           description.vertex_shader_modification);
++        if (description.pixel_shader_hash) {
++          shader_translations_needed.emplace(description.pixel_shader_hash,
++                                             description.pixel_shader_modification);
++        }
++      }
++      REXGPU_INFO("EN start shaders: {} of {} stored pipelines and {} of {} shader variants at "
++                  "start-up",
++                  start_descriptions.size(), pipeline_stored_descriptions.size(),
++                  shader_translations_needed.size(), all_translations);
++    }
++  }
++  const std::vector<PipelineStoredDescription>& descriptions_to_create =
++      start_descriptions_only ? start_descriptions : pipeline_stored_descriptions;
++
+   // Both start-up phases count towards the progress: translating the stored shaders (one step
+   // each) and creating the pipelines (one step each).
+   // gpu.vulkan.early_shaders_bake: whether the list of handed-over shaders beside the stored
+@@ -661,7 +743,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   }
+   const size_t startup_translation_count = shader_translations_needed.size();
+   const size_t startup_stored_step_count =
+-      startup_translation_count + pipeline_stored_descriptions.size();
++      startup_translation_count + descriptions_to_create.size();
+   // gpu.vulkan.early_shaders_bake_background: the bake then runs after the first frame and is
+   // not part of the start-up's progress. gpu.vulkan.prepare_and_exit bakes up front.
+   const bool prepare_and_exit = command_processor_.GetVulkanSettings().prepare_and_exit.Get();
+@@ -705,9 +787,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   REXGPU_INFO("{}", ShaderMemorySummary());
+ 
+   std::vector<PipelineCreationArguments> pipeline_creations;
+-  pipeline_creations.reserve(pipeline_stored_descriptions.size());
+-  for (const PipelineStoredDescription& pipeline_stored_description :
+-       pipeline_stored_descriptions) {
++  pipeline_creations.reserve(descriptions_to_create.size());
++  for (const PipelineStoredDescription& pipeline_stored_description : descriptions_to_create) {
+     // With the draw-time state, stored descriptions that differ only in it share one pipeline.
+     PipelineDescription pipeline_description = pipeline_stored_description.description;
+     if (dynamic_draw_state_) {

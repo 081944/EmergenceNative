@@ -17,6 +17,8 @@ from pathlib import Path
 R = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(R / "tools"))
 import adb_client as adb  # noqa: E402
+import device_guard
+device_guard.retired("gowj_title_cinematic.py", "it leaves en_args.txt on the device for the whole run; it replaces or deletes the save folder; it starts, ends or sleeps the device without checking whose game is running")
 import subprocess  # noqa: E402
 
 PKG = "org.emergencenative.frontend"

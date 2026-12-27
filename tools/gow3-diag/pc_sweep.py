@@ -9,7 +9,10 @@ Chapter, let the chapter load, walk and look around for a while, stop the game.
 
 Needs the PC game copy with every chapter unlocked (gow3_config.py apply-pc perf2-unlock) and a
 save in slot 1 (the menu path includes the "overwrite slot 1" question). The keys are timed, not
-checked: a chapter that did not load simply adds nothing to the list. Afterwards:
+checked: a chapter that did not load simply adds nothing to the list. The A on "Standard" was lost in
+some runs (2026-12-26, reason unknown). What worked 12 times of 12: only start@50 and a@58 scripted, the
+rest live with "pc.py do" at 80 ms, the next A about 60 s after the start. Read "chapter=" in the
+"EN frames" lines afterwards to see where a run ended up; never send a second A blind. Afterwards:
   gow3_shader_seed.py take-pc <name>   and   merge ...
 """
 import argparse
@@ -83,6 +86,8 @@ def main():
         t += 5
         keys.append(f"a@{t:g}")
         before = CACHE.stat().st_size if CACHE.exists() else 0
+        # A press of 150 ms (the default) can move two entries in this menu; 80 ms moved one in about 15 starts.
+        keys = [k if k[0] == "a" or k.startswith("start") else k + ":80" for k in keys]
         subprocess.run(pc + ["launch", *args.x], env=dict(os.environ, EN_GOW3_KEYS=",".join(keys)), check=True,
                        capture_output=True)
         steps = [f"wait:{t + 45:g}"]

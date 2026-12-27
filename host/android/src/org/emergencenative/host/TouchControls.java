@@ -31,13 +31,17 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
     private static final char[] PIP = {0, 'A', 0, 'X', 'B', 0, 'Y', 0, 0, 0, 0};
     private static final int[] ICON = {TouchArt.FIRE_HIP, TouchArt.COVER, TouchArt.AIM_OFF, TouchArt.USE, TouchArt.MELEE,
             TouchArt.RELOAD, TouchArt.EYE, TouchArt.WEAPONS, TouchArt.TACCOM, TouchArt.ZOOM, TouchArt.STICK,
-            TouchArt.PANEL, TouchArt.PAUSE, TouchArt.SCORES, TouchArt.TAG_LT, TouchArt.TAG_LB, TouchArt.TAG_RB, TouchArt.TAG_RT};
+            TouchArt.PANEL, TouchArt.START, TouchArt.SCORES, TouchArt.TAG_LT, TouchArt.TAG_LB, TouchArt.TAG_RB, TouchArt.TAG_RT};
     // The four weapon slots round Weapons, as the pad's cross has them: up, down, left, right.
     private static final int SLOT = 14;
     private static final long RESET_ASK_MS = 3000;
     private static final int[] SLOT_ICON = {TouchArt.GRENADE, TouchArt.PISTOL, TouchArt.RIFLE, TouchArt.SHOTGUN};
     private static final int[] SLOT_SEED = {131, 149, 163, 179};
     private static final float[] SLOT_X = {0, 0, -1, 1}, SLOT_Y = {-1, 1, 0, 0};
+    // Judgment lays its pad out differently from the other three (its own controller screen, read 2026-12-26): Y
+    // switches weapon, the left bumper throws the grenade, and the cross is point of interest (up) and Tac-Com (down)
+    // with nothing left or right. The controls send the same pad buttons as ever; only their pictures change.
+    private static final int[] JUDGMENT_SLOT = {TouchArt.EYE, TouchArt.TACCOM, -1, -1};
     // a slot is this much of Weapons, and this far out from it (in its radii) when fully open
     private static final float SLOT_SIZE = .78f, SLOT_OUT = 1.95f;
     private static final char MARK = '\u25c6';   // on the slot last picked
@@ -78,6 +82,15 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
     // A set counts once it has been the latest one reported for a moment (TouchPolicy.Settle): labels flicker at a map load.
     private final TouchPolicy.Settle settle = new TouchPolicy.Settle();
     private final Runnable settleKick = () -> gameState(false);
+    // In a cutscene only the skip button is there. Some stretches the game calls a cutscene are played (Gears 3's
+    // flashbacks keep the bars on while the player runs), so the player can ask for the controls: a swipe up brings
+    // the full set back until the game's state next changes, and a pill at the top says so and takes them away again.
+    private static final float SWIPE_DP = 56, CUT_DP = 15.5f;   // the pill's letters: a little larger than a menu's hint, it has to be read in a glance
+    private static final long CUT_HINT_MS = 3500;
+    private boolean cutsceneOpen, swipeDone;
+    private long cutShownAt;
+    private int swipeId = -1;
+    private float swipeX, swipeY;
     private void gameState(boolean first) {
         // an older engine never says anything: the full set, as before
         settle.report(reported["gow1".equals(game) ? 0 : "gow2".equals(game) || "gow3".equals(game) ? 1 : 2], reportedAt);
@@ -85,10 +98,19 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
         int next = settle.settled(now);
         MAIN.removeCallbacks(settleKick);
         if (settle.due() != 0) MAIN.postDelayed(settleKick, Math.max(1, settle.due() - now));
-        if (next == gameState) return;
+        if (next != TouchPolicy.CUTSCENE) cutsceneOpen = false;
+        int want = next == TouchPolicy.CUTSCENE && cutsceneOpen ? TouchPolicy.FULL : next;
+        boolean changed = next != gameState;
+        if (!changed && (editing || want == layout.state)) return;
         gameState = next;
-        if (first) layout.state = next;   // a new layer starts in its set; nothing to fade from
-        else if (!editing) show(next);    // the editor works on the full set; it catches up when it closes
+        if (changed && next == TouchPolicy.CUTSCENE) {
+            // the pill shows for a moment as a cutscene begins, so the way out is known before it is needed
+            cutShownAt = now;
+            MAIN.postDelayed(hintKick, CUT_HINT_MS + 20);
+            invalidate();
+        }
+        if (first) layout.state = want;   // a new layer starts in its set; nothing to fade from
+        else if (!editing) show(want);    // the editor works on the full set; it catches up when it closes
         hint();
     }
     private final Runnable hintKick = () -> { invalidate(); hint(); };
@@ -141,8 +163,8 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
     private final VibrationEffect tick;
     private final SharedPreferences positions;
     private final String[] positionX = new String[TouchLayout.COUNT], positionY = new String[TouchLayout.COUNT], scales = new String[TouchLayout.COUNT];
-    private final String done, reset, resetAsk, editHelp, menuHint;
-    private float hintWide, hintFloor;
+    private final String done, reset, resetAsk, editHelp, menuHint, cutHint, cutHide;
+    private float hintWide, hintFloor, cutHintWide, cutHideWide;
     private int seenSteps, seenTaps;
     private boolean frame, editing, shown, savePending, resumeGyro, easing;
     private int selected = TouchLayout.FIRE, editorPointer = -1;
@@ -194,6 +216,10 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
         menuHint = word(in, "menu_hint", "Swipe to move  \u00b7  Tap to choose");
         text.setTextSize(HINT_DP * density);
         hintWide = text.measureText(menuHint);   // measured once, here
+        cutHint = word(in, "cut_hint", "Swipe up for controls");
+        cutHide = word(in, "cut_hide", "Hide controls");
+        text.setTextSize(CUT_DP * density);
+        cutHintWide = text.measureText(cutHint); cutHideWide = text.measureText(cutHide);
         game = in.getStringExtra("game");
         live = this;
         gameState(true);
@@ -387,6 +413,7 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
     private boolean fit(TouchLayout l) {
         float margin = 10 * density;
         l.view(getWidth(), getHeight(), usableTop, getHeight() - cutBottom);
+        l.aimLeft = config.aimLeft;
         return l.fit(insetLeft + margin, insetTop + margin,
                 getWidth() - insetLeft - insetRight - margin * 2, getHeight() - insetTop - insetBottom - margin * 2,
                 density, config.size / 100f, config.leftHanded);
@@ -443,6 +470,35 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
     }
     @Override public void panel() { post(openPanel); }
 
+    /** The middle of the cutscene pill, and half its height. */
+    private float cutPillY() { return layout.top + CUT_DP * density * 2.1f; }
+    /**
+     * In a cutscene: a swipe up (longer than SWIPE_DP, more up than sideways) opens the full controls; with them
+     * open, a tap on the pill closes them. True when this event was the gesture and is not for the controls.
+     */
+    private boolean cutGesture(MotionEvent e, int action, int index) {
+        if (action == MotionEvent.ACTION_DOWN) {
+            swipeId = e.getPointerId(index); swipeX = e.getX(index); swipeY = e.getY(index); swipeDone = false;
+            float size = CUT_DP * density, hw = cutHideWide / 2 + size * 2, hh = size * 1.9f;
+            if (cutsceneOpen && Math.abs(swipeX - (layout.left + layout.width / 2)) <= hw && Math.abs(swipeY - cutPillY()) <= hh) {
+                swipeDone = true; cutsceneOpen = false; gameState(false);
+                // The cutscene set comes back dimmed, but frames stop once the switch has eased in: ask for the ones in
+                // which it fades, or the last bright frame stays on the glass until the next touch (tablet, 2026-12-26).
+                for (int ms = 300; ms <= 2700; ms += 300) MAIN.postDelayed(hintKick, ms);
+                return true;
+            }
+            return false;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) { boolean was = swipeDone; swipeId = -1; swipeDone = false; return was; }
+        if (swipeDone) return true;   // the finger that made the gesture does nothing more
+        if (cutsceneOpen || swipeId < 0 || action != MotionEvent.ACTION_MOVE) return false;
+        int i = e.findPointerIndex(swipeId);
+        if (i < 0) return false;
+        float dx = e.getX(i) - swipeX, dy = e.getY(i) - swipeY;
+        if (dy > -SWIPE_DP * density || -dy < 1.5f * Math.abs(dx)) return false;
+        swipeDone = true; cutsceneOpen = true; gameState(false);
+        return true;
+    }
     /** The host calls this even while this view is invisible, to allow a touch to reclaim the pad. */
     boolean touch(MotionEvent e) {
         if ((e.getSource() & InputDevice.SOURCE_TOUCHSCREEN) != InputDevice.SOURCE_TOUCHSCREEN
@@ -460,6 +516,11 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
         if (editing) { editTouch(e); return true; }
         if (!TouchPad.ready()) return true;
         long now = e.getEventTime();
+        if (gameState == TouchPolicy.CUTSCENE && cutGesture(e, action, index)) {
+            // the gesture's own lift still starts the idle fade, or what it left on screen would stay until the next touch
+            if (action == MotionEvent.ACTION_UP) { removeCallbacks(fadeKick); if (input.fades()) postDelayed(fadeKick, input.idleMs() + 20); }
+            schedule(); redraw(); return true;
+        }
         if (action == MotionEvent.ACTION_DOWN) { resumeGyro = true; removeCallbacks(fadeKick); }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             // the hint waits for the first touch of a menu visit, then has a little longer
@@ -606,6 +667,24 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
                 if (HINT.moving(now)) easing = true;
             }
         }
+        if (!editing && gameState == TouchPolicy.CUTSCENE) {
+            // the cutscene pill, at the top (a cutscene has its words at the bottom): how to get the controls, or,
+            // with them open, where to tap to put them away. As a cutscene begins it shows for a moment by itself;
+            // after that it comes and goes with the layer.
+            float full = config.opacity > 0 ? Math.min(1, a / (config.opacity / 100f)) : 0;
+            float begin = Math.max(0, Math.min(1, (CUT_HINT_MS - (now - cutShownAt)) / 400f));
+            float pa = cutsceneOpen ? Math.max(.45f, full) : Math.max(begin, full);
+            if (pa > 0) {
+                String say = cutsceneOpen ? cutHide : cutHint;
+                float size = CUT_DP * density, hw = (cutsceneOpen ? cutHideWide : cutHintWide) / 2 + size, hh = size * .8f;
+                float x = layout.left + layout.width / 2, y = cutPillY();
+                paint.setStyle(Paint.Style.FILL); paint.setColor(TouchArt.WELL); paint.setAlpha(Math.round(170 * pa));
+                c.drawRoundRect(x - hw, y - hh, x + hw, y + hh, hh, hh, paint);
+                text.setTextSize(size); text.setColor(TouchArt.BONE); text.setAlpha(Math.round(235 * pa));
+                c.drawText(say, x, y + size * .35f, text);
+                if (begin > 0 && begin < 1) easing = true;
+            }
+        }
         if (editing) editor(c);
         if (easing || art.animating()) schedule();
     }
@@ -623,14 +702,23 @@ final class TouchControls extends View implements TouchInput.Sink, Choreographer
             // near an edge of the glass the four open a little way in from Weapons, so none of them is cut off
             float fx = TouchLayout.bound(l.cx[w], l.fullLeft + room, l.fullRight - room);
             float fy = TouchLayout.bound(l.cy[w], l.fullTop + room, l.fullBottom - room);
-            for (int k = 0; k < 4; k++)
+            boolean judgment = "gowj".equals(game);
+            for (int k = 0; k < 4; k++) {
+                int slot = judgment ? JUDGMENT_SLOT[k] : SLOT_ICON[k];
+                if (slot < 0) continue;   // nothing on that arm of the cross in this game
                 art.button(c, SLOT + k, fx + SLOT_X[k] * far, fy + SLOT_Y[k] * far, small, SLOT_SEED[k],
-                        SLOT_ICON[k], input.lastWeapon() == k ? MARK : (char) 0, a * part * slotsIn);
+                        slot, !judgment && input.lastWeapon() == k ? MARK : (char) 0, a * part * slotsIn);
+            }
         }
         for (int i = 0; i < TouchLayout.STICK; i++) {
             if (!l.shown(i)) continue;
             float show = a * part;
             int icon = ICON[i], seed = SEED[i], f = full ? -1 : TouchLayout.face(i);
+            if ("gowj".equals(game)) {
+                if (i == TouchLayout.EYE) icon = TouchArt.RIFLE;             // Y: switch weapon (the cross picture read as a d-pad)
+                else if (i == TouchLayout.TACCOM) icon = TouchArt.GRENADE;   // left bumper: grenade
+                else if (i == TouchLayout.WEAPONS) icon = TouchArt.EYE;      // the cross: point of interest, Tac-Com
+            }
             char pip = PIP[i];
             if (f >= 0) { icon = FACE_ICON[f]; pip = 0; seed = l.state == TouchPolicy.MENU ? FACE_SEED[f] : CUT_SEED; }
             if (f >= 0 && l == layout && l.state == TouchPolicy.MENU) show = Math.max(show, hintFloor * part);

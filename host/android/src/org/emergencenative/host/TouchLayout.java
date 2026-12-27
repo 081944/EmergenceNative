@@ -109,6 +109,10 @@ public final class TouchLayout {
     public boolean swapped;
     /** Zoom is there to be pressed only while Aim is on. */
     public boolean zoomOn;
+    /** Aim on the stick's side (a setting). It moves only while Aim is still where the sheet has it: a place the
+     *  player chose in the editor is kept. Over the stick's ring, in from the edge, under the top tags. */
+    public boolean aimLeft;
+    public static final float AIM_LEFT_X = .175f, AIM_LEFT_Y = .33f;   // clear of Tac-Com at the edge (tablet check, 2026-12-26)
     /** The line between the stick's side and the look side. */
     public float divider;
     /** The whole glass, for what may leave the safe rectangle (the stick under a thumb at the very edge). */
@@ -229,9 +233,10 @@ public final class TouchLayout {
                 px = i == RB || i == RT ? columnX : left + r * EDGE_WIDE;
                 py = rowY[row(i)];
             } else {
-                float fx = full ? x[i] : DEFAULT_X[i];
+                float fx = full ? x[i] : DEFAULT_X[i], fy = full ? y[i] : DEFAULT_Y[i];
+                if (i == AIM && aimLeft && fx == DEFAULT_X[i] && fy == DEFAULT_Y[i]) { fx = AIM_LEFT_X; fy = AIM_LEFT_Y; }
                 px = left + (swap ? 1 - fx : fx) * width;
-                py = origin(i) + (full ? y[i] : DEFAULT_Y[i]) * height;
+                py = origin(i) + fy * height;
             }
             cx[i] = put(cx[i], boundX(i, px));
             cy[i] = put(cy[i], boundY(i, py));

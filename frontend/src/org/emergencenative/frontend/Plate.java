@@ -37,6 +37,10 @@ final class Plate extends Drawable {
     Plate accent(int color) { accent = color; return this; }
     Plate cut(float dp) { cut = Ui.dpf(dp); return this; }
 
+    /** Drawn this solid (1 = iron) where a picture lies behind it; a press brings it back to iron. */
+    private float solid = 1f;
+    Plate glass(float solid) { this.solid = solid; return this; }
+
     // A broken slab: the same plate with a bite out of the middle of one edge (1 right, 2 bottom, 3 top, 4 left), so
     // four cards together read as one cracked slab of concrete (owner, 2026-12-08: the library cards "a bit more
     // stylized... their shape"). The bite is mid-edge, clear of what sits in a card's corners.
@@ -128,6 +132,14 @@ final class Plate extends Drawable {
     }
 
     @Override public void draw(Canvas c) {
+        if (solid >= 1f) { plate(c); return; }
+        Rect b = getBounds();
+        int layer = c.saveLayerAlpha(b.left, b.top, b.right, b.bottom, Math.round(255 * (solid + (1f - solid) * press)));
+        plate(c);
+        c.restoreToCount(layer);
+    }
+
+    private void plate(Canvas c) {
         Rect b = getBounds();
         float l = b.left, t = b.top, r = b.right, bt = b.bottom, one = Ui.dpf(1);
         Plate.outline(shape, l, t, r, bt, cut, slab);

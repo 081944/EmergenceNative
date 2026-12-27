@@ -99,6 +99,8 @@ def run(dev, chapter, seconds, out, label, fight, extra=""):
 
 
 def main():
+    import device_guard
+    device_guard.retired("raam_run.py", "it leaves en_args.txt on the device for the whole run; it replaces or deletes the save folder; it starts, ends or sleeps the device without checking whose game is running")
     ap = argparse.ArgumentParser()
     ap.add_argument("chapters", nargs="+")
     ap.add_argument("--seconds", type=int, default=150)

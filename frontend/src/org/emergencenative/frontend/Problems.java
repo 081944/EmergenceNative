@@ -20,6 +20,11 @@ final class Problems {
             if (c instanceof String) code = (String) c;
             if (v instanceof String[]) values = (String[]) v;
         } catch (ReflectiveOperationException | RuntimeException ignored) {}   // an older host: the English sentence
+        return of(code, english, values, game);
+    }
+
+    /** The same for a sentence that comes as its parts (InstallSink.warn). */
+    static String of(String code, String english, String[] values, Games.Game game) {
         String t = template(code);
         if (t == null) return english;
         // The sentences are written (and translated) with Gears of War 3's names in them; another game's install
@@ -50,6 +55,9 @@ final class Problems {
             case "tu_unpack": return T.t("The title update could not be unpacked correctly. Provide a complete, unchanged copy of {0}.");
             case "no_space": return T.t("Not enough free space: the game needs {0} GB and {1} GB is free.");
             case "copy_read": return T.t("A file changed or could not be read completely while copying: {0}");
+            case "disc_file_bad": return T.t("Some of the game's files are damaged or have been changed (first one found: {0}). Emergence Native needs an unmodified copy of the disc. Make a fresh copy of your disc, then choose it again under Set up.");
+            case "disc_files_differ": return T.t("Some files of this copy differ from the disc's own list ({1} in all, the first is {0}). The game may stop or misbehave where they are used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.");
+            case "disc_language_differs": return T.t("Files of one or more languages differ from the disc's own list ({1} in all, the first is {0}). The game may stop with a disc error when one of those languages is used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.");
             case "verify_failed": return T.t("A copied file did not read back correctly ({0}). The device's storage may be failing or full. Your original files are unchanged.");
             case "addon_unknown": return T.t("Unknown extra content.");
             case "game_missing": return T.t("Install Gears of War 3 first; extra content is added to the installed game.");

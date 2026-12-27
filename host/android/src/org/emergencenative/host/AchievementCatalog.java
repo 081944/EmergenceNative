@@ -50,7 +50,7 @@ public final class AchievementCatalog {
         if (new File(folder, "catalog.json").isFile()) {
             return 0;
         }
-        byte[] xdbf = readResource(xex, titleId);
+        byte[] xdbf = readResource(Files.readAllBytes(xex.toPath()), titleId);
         if (xdbf == null) {
             return 0;
         }
@@ -59,8 +59,8 @@ public final class AchievementCatalog {
 
     // ---- XEX ----
 
-    private static byte[] readResource(File xex, String titleId) throws IOException {
-        byte[] file = Files.readAllBytes(xex.toPath());
+    /** One named resource of an XEX2 file (the achievements are the one named after the title id); null when it has none. */
+    static byte[] readResource(byte[] file, String titleId) throws IOException {
         ByteBuffer b = ByteBuffer.wrap(file).order(ByteOrder.BIG_ENDIAN);
         if (file.length < 24 || b.getInt(0) != 0x58455832) {  // "XEX2"
             throw new IOException("not an XEX2 file");

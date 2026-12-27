@@ -3,6 +3,9 @@ usage: thor_series.py <name>[,<name>...] [seconds]    names: see CONFIGS; EN_ADB
 Stops when bench.py reports low battery (it then puts the device to sleep).
 """
 import subprocess, sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import device_guard
+device_guard.retired("thor_series.py", "it starts, ends or sleeps the device without checking whose game is running")
 B = str(pathlib.Path(__file__).resolve().parent / "bench.py")
 Q = "--gpu.xenos.msaa_clear_quad_direct=true"; O = "--gpu.xenos.overwriting_rectangle_skips_transfer=true"; S = "--en.env=TU_DEBUG=sysmem"
 CONFIGS = {"off": "--gpu.xenos.msaa_clear_quad_direct=false", "quad": Q, "quad+ow": Q + " " + O, "quad+sys": Q + " " + S, "all": Q + " " + O + " " + S}

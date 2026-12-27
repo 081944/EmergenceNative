@@ -138,7 +138,7 @@ final class Finder {
                                 .append(f.media != null ? " " + f.media : "").append(f.unsupported() ? " unsupported" : "").append(", ");
                         Journal.note("file finder", last.size() + " found: " + s + rars.size() + " rar");
                     }
-                    catch (RuntimeException e) { Journal.note("file finder stopped", String.valueOf(e)); }
+                    catch (RuntimeException e) { Journal.note("file finder stopped", e.getClass().getSimpleName()); }
                     finally { scanning = false; }
                 }
             }
@@ -291,7 +291,7 @@ final class Finder {
                 }
             }
         } catch (IOException | RuntimeException | LinkageError e) {
-            Journal.note("file finder", "could not read " + f.getName() + ": " + e);
+            Journal.note("file finder", "could not read " + f.getName() + ": " + e.getClass().getSimpleName());
         } catch (OutOfMemoryError e) {
             // A directory the size check let through: its entries are garbage now that the archive is closed, so
             // the launcher carries on without it instead of crashing.
@@ -352,6 +352,19 @@ final class Finder {
      */
     static File unpack(Context c, Found f, ZipPackage.Progress p) throws Exception {
         if (!f.archived()) return f.file;
+        String what = f.game.id + " " + f.file.getName();
+        Journal.note("unpack start", what);
+        try {
+            File got = unpackArchive(c, f, p);
+            Journal.note("unpack finish", what);
+            return got;
+        } catch (Exception | LinkageError | OutOfMemoryError e) {
+            Journal.note("unpack failed", what + ": " + e.getClass().getSimpleName());
+            throw e;
+        }
+    }
+
+    private static File unpackArchive(Context c, Found f, ZipPackage.Progress p) throws Exception {
         cleanUnpacked(c, null);
         File dir = null;
         try (Archive z = Archive.open(f.file)) {

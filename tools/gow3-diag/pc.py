@@ -2,7 +2,8 @@
 
   pc.py prepare               build a game folder view under private/work (junctions to the bulk drive)
   pc.py launch [settings...]  start build/gow3-host/gow3.exe muted, keyboard-as-gamepad on
-  pc.py do <steps>            steps: wait:<s> shot stats burst:<n>[:<press>], and presses "name[+name...][:hold_ms]" with the
+  pc.py do <steps>            steps: wait:<s> shot stats burst:<n>[:<press>] expect:<place>[@<s>] (stops the script if
+                              the log names another place; see tools/pc_place.py), and presses "name[+name...][:hold_ms]" with the
                               names start a b x y up down left right (left stick) look_up look_down
                               look_left look_right (right stick) lt rt lb rb, dpad_up dpad_down
                               dpad_left dpad_right, e.g. up+look_left:1200
@@ -38,11 +39,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import env  # noqa: E402
+import pc_place  # noqa: E402
 
 R = env.ROOT
 WORK = R / "private/work/gow3-pc"
 EXE = R / "build/gow3-host/gow3.exe"
 PIDFILE = WORK / "pid.txt"
+AUDIO_SESSION = R / "tools/pc_audio_session.ps1"
+POWERSHELL = Path(__import__("os").environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
 KEYFILE = WORK / "keys.txt"
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
@@ -269,7 +273,9 @@ def main():
                 # Windowed, not a whole monitor (owner, 2026-11-29). EN_PC_FULLSCREEN=1 for the old way.
                 *([] if __import__("os").environ.get("EN_PC_FULLSCREEN") == "1" else
                   ["--ui.fullscreen=false", "--ui.window_width=960", "--ui.window_height=540"]),
-                *([] if FOREGROUND else ["--hid.mnk_unfocused=true"]), *sys.argv[2:]]
+                *([] if FOREGROUND else ["--hid.mnk_unfocused=true"]),
+                # Never sound through the PC (owner's standing rule): a caller cannot turn the mute off.
+                *[a for a in sys.argv[2:] if not a.startswith(("--apu.mute", "--apu.gain", "--apu.driver"))]]
         (WORK / "cache").mkdir(parents=True, exist_ok=True)
         previous = user32.GetForegroundWindow()
         startup = subprocess.STARTUPINFO()
@@ -294,6 +300,17 @@ def main():
                              creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
         PIDFILE.write_text(str(p.pid))
         print("started pid", p.pid)
+        # The Windows side of the mute (2026-12-24: the owner heard another game through the PC although
+        # it ran with --apu.mute=true). From SDK 0219 a muted run opens no audio output at all, so the
+        # expected state is no audio session; the guard mutes any session of this process the moment one
+        # appears, for as long as the game runs, and logs it to audio-guard.log.
+        guard_log = WORK / "audio-guard.log"
+        subprocess.Popen([str(POWERSHELL), "-MTA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                          "-File", str(AUDIO_SESSION), "-ProcessId", str(p.pid), "-Mode", "guard", "-Log", str(guard_log)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         # No DETACHED_PROCESS: powershell.exe with no console at all exits at once (found by
+                         # Gears 2, 2026-12-24). A hidden console still outlives this script.
+                         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
         if not FOREGROUND:
             for _ in range(60):
                 time.sleep(0.25)
@@ -302,6 +319,22 @@ def main():
                     break
                 except SystemExit:
                     continue
+        time.sleep(3)
+        check = subprocess.run([str(POWERSHELL), "-MTA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                "-File", str(AUDIO_SESSION), "-ProcessId", str(p.pid), "-Mode", "check"],
+                               capture_output=True, text=True)
+        print("audio", check.stdout.strip(), f"(exit {check.returncode}: 0 all muted, 2 no session)")
+        if check.returncode not in (0, 2):
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+            PIDFILE.unlink(missing_ok=True)
+            raise SystemExit("an audio session of the game would not read muted: the game was stopped")
+    elif cmd == "audiocheck":
+        # Reads the running game's Windows audio sessions (no change): exit 0 all muted, 2 none, 3 not muted.
+        pid = PIDFILE.read_text().strip()
+        r = subprocess.run([str(POWERSHELL), "-MTA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-File", str(AUDIO_SESSION), "-ProcessId", pid, "-Mode", "check"], capture_output=True, text=True)
+        print(r.stdout.strip())
+        sys.exit(r.returncode)
     elif cmd == "stop":
         if PIDFILE.is_file():
             subprocess.run(["taskkill", "/PID", PIDFILE.read_text().strip(), "/T", "/F"], capture_output=True)
@@ -328,6 +361,8 @@ def main():
                 else:
                     raise SystemExit("no tutorial box appeared")
                 print("tutorial box seen")
+            elif step.startswith("expect:"):
+                pc_place.expect(WORK / "logs", step[7:])
             elif step.startswith("burst:"):
                 # burst:<n>[:<press>]: n pictures as fast as the window can be read, optionally while
                 # <press> is held (e.g. burst:40:look_right:6000). For faults that last a frame or two

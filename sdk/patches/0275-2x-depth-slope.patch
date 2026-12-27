@@ -1,0 +1,54 @@
+Subject: EN_2X_DEPTH_SLOPE: the slope for tests against 2x depth where samples cannot be placed
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0274)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: Gears 1 and 2 aim a 2x sample at the pixel centre and test 1x passes against its depth. Without
+ VK_EXT_sample_locations (ARM's Mali driver r44p1) that depth is half a pixel off and characters get black
+ triangles (seen in Gears 2 on a Mali-G720). gpu.vulkan.depth_test_only_slope_percent=50 cleared the same
+ fault on the PC, but a pack line would give it to every device. This switch gives that slope only when the
+ title asks for the console's positions and the device has no such extension. EN_ARM=1 sets it to 50 on any
+ Mali. A slope given by the setting wins; EN_2X_DEPTH_SLOPE=0 turns it off.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 303ce39..1b3e8ac 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -373,7 +373,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     };
+     static constexpr EnDefault kDefaults[] = {
+         {"EN_EXPORT_IN_COMPUTE", "1", false}, {"EN_INDEX_SWAP", "1", false},
+-        {"EN_START_SHADERS", "1", false},     {"EN_ARM_DRIVER_CHECK", "1", true},
++        {"EN_START_SHADERS", "1", false},     {"EN_2X_DEPTH_SLOPE", "50", false},
++        {"EN_ARM_DRIVER_CHECK", "1", true},
+         {"EN_FAST_PIXELS", "75", true},       {"EN_VERTEX_WAITS", "narrow", true},
+         {"EN_PRELOAD_HOLD", "open", true}};
+     std::string en_line;
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 8a37951..be22bb4 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -10352,8 +10352,24 @@ void VulkanCommandProcessor::UpdateDynamicState(
+     // hundredths (100 = one unit of depth slope per pixel): covers a sub-pixel position
+     // offset between the pass that wrote the depth and the testing pass, which grows
+     // with the surface's slope, while staying near nothing on flat surfaces.
++    // SDK 0275, EN_2X_DEPTH_SLOPE=<percent> (unset: nothing changes): that slope for a title that
++    // wants the console's 2x sample positions (gpu.vulkan.xenos_2x_sample_locations) on a device
++    // that has no VK_EXT_sample_locations. A slope given by the setting wins.
++    static const f32 en_2x_depth_slope = [this] {
++      const char* const v = std::getenv("EN_2X_DEPTH_SLOPE");
++      const f32 percent = v ? static_cast<f32>(std::atof(v)) : 0.0f;
++      if (!(percent > 0.0f) || !GetVulkanSettings().xenos_2x_sample_locations.Get() ||
++          GetVulkanDevice()->GetExtensions().ext_EXT_sample_locations) {
++        return 0.0f;
++      }
++      REXGPU_INFO("EN 2x depth slope: {:g} percent, the device cannot place the 2x samples", percent);
++      return percent * 0.01f;
++    }();
++    const i32 depth_test_only_slope_setting =
++        GetVulkanSettings().depth_test_only_slope_percent.Get();
+     const f32 depth_test_only_slope =
+-        static_cast<f32>(GetVulkanSettings().depth_test_only_slope_percent.Get()) * 0.01f;
++        depth_test_only_slope_setting ? static_cast<f32>(depth_test_only_slope_setting) * 0.01f
++                                      : en_2x_depth_slope;
+     if ((depth_test_only_slack != 0.0f || depth_test_only_slope != 0.0f) &&
+         normalized_depth_control.z_enable &&
+         !normalized_depth_control.z_write_enable) {

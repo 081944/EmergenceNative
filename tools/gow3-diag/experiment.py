@@ -4,6 +4,8 @@ usage: experiment.py <label> [<extra args string>]
 import struct, sys, time
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 import adb_client as a, env
+import device_guard
+device_guard.retired("experiment.py", "it starts, ends or sleeps the device without checking whose game is running")
 
 s = a.pick_device()
 PKG = "org.emergencenative.gow3"

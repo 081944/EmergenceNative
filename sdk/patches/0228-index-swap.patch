@@ -1,0 +1,139 @@
+Subject: EN_INDEX_SWAP: 16-bit indices reach the vertex stage in the host's byte order
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 and 0226)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source; the idea is
+ from xendroid-mali's measurements (docs/MALI_SPEED.md), the code is ours.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: the title's 16-bit indices are big-endian; the GPU was given them as they are and the vertex
+ shader swapped the number. The hardware finds an already shaded vertex by the number it reads, and
+ swapped neighbours are 256 apart, so Mali shaded most vertices again (2.83 runs per triangle against
+ 1.17 in their measurement). Off when unset. With 1 such indices are copied and swapped into a buffer
+ of the frame. Left with the shader: 32-bit indices, tessellated and expanded primitives, and indices
+ in a page the GPU has written. No cache: the CPU cost has to be measured first. Logs the draws and
+ indices every 5 s. An exporting vertex shader run as compute (0226) still reads the title's own
+ indices, so the shader's byte order now follows the buffer it reads from.
+diff --git a/src/gpu/xenos/primitive_processor.cpp b/src/gpu/xenos/primitive_processor.cpp
+index 13a044f..07b10e5 100644
+--- a/src/gpu/xenos/primitive_processor.cpp
++++ b/src/gpu/xenos/primitive_processor.cpp
+@@ -10,6 +10,8 @@
+  */
+ 
+ #include <algorithm>
++#include <chrono>
++#include <cstdlib>
+ #include <cstring>
+ #include <functional>
+ #include <utility>
+@@ -712,6 +714,52 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
+     }
+   }
+ 
++  // SDK 0228, EN_INDEX_SWAP=1 (default off): 16-bit indices in the title's byte order get swapped
++  // here, into a buffer of this frame, instead of in the vertex shader. Mali recognises a vertex it
++  // has already shaded by the index it reads, and byte-swapped neighbours are 256 apart, so it
++  // shaded most vertices again for every triangle. A reset index of 0xFFFF is its own swap. Indices
++  // the GPU wrote stay with the shader: main memory does not have them.
++  static const bool en_index_swap = [] {
++    const char* v = std::getenv("EN_INDEX_SWAP");
++    const bool on = v && v[0] == '1';
++    if (on) {
++      REXGPU_INFO("EN index swap: on, 16-bit indices are swapped on the CPU");
++    }
++    return on;
++  }();
++  if (en_index_swap && cacheable.index_buffer_type == ProcessedIndexBufferType::kGuestDMA &&
++      host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++      cacheable.host_index_format == xenos::IndexFormat::kInt16 &&
++      cacheable.host_shader_index_endian == xenos::Endian::k8in16 &&
++      cacheable.host_draw_vertex_count &&
++      !shared_memory_.EnHoldsGPUWrites(guest_index_base, guest_index_buffer_needed_bytes)) {
++    const u16* const guest_indices =
++        GetPhysicalForRead<u16>(physical_memory_, guest_index_base, guest_index_buffer_needed_bytes);
++    if (!guest_indices) {
++      return false;
++    }
++    void* const host_indices = RequestHostConvertedIndexBufferForCurrentFrame(
++        xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, guest_index_base,
++        cacheable.host_index_buffer_handle);
++    if (!host_indices) {
++      return false;
++    }
++    rex::memory::copy_and_swap_16_unaligned(host_indices, guest_indices,
++                                            cacheable.host_draw_vertex_count);
++    cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
++    cacheable.host_shader_index_endian = xenos::Endian::kNone;
++    static u64 draws = 0, indices = 0;
++    static auto logged_at = std::chrono::steady_clock::now();
++    ++draws;
++    indices += cacheable.host_draw_vertex_count;
++    const auto now = std::chrono::steady_clock::now();
++    if (now - logged_at >= std::chrono::seconds(5)) {
++      REXGPU_INFO("EN index swap 5 s: {} draws, {} indices", draws, indices);
++      draws = indices = 0;
++      logged_at = now;
++    }
++  }
++
+   if (cacheable.index_buffer_type == ProcessedIndexBufferType::kGuestDMA ||
+       cacheable.index_buffer_type == ProcessedIndexBufferType::kHostBuiltinForDMA) {
+     if (!shared_memory_.RequestRangeForDraw(guest_index_base, guest_index_buffer_needed_bytes, true)) {
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index d950e9a..96c4cd2 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -303,6 +303,20 @@ bool SharedMemory::AllocateSparseHostGPUMemoryRange([[maybe_unused]] u32 offset_
+   return false;
+ }
+ 
++bool SharedMemory::EnHoldsGPUWrites(u32 start, u32 length) const {
++  if (length == 0 || start >= kBufferSize) {
++    return false;
++  }
++  const u32 page_last = (start + std::min(length, kBufferSize - start) - 1) >> page_size_log2_;
++  auto lock = AcquireLock();
++  for (u32 page = start >> page_size_log2_; page <= page_last; ++page) {
++    if (system_page_flags_valid_and_gpu_written_[page >> 6] & (static_cast<u64>(1) << (page & 63))) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
+   if (length == 0 || start >= kBufferSize) {
+     return;
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+index 90c5986..6b6f0d6 100644
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -110,6 +110,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    * loaded into the parts of touched pages that the writes leave intact.
+    */
+   void RangeWrittenByGPU(u32 start, u32 length);
++  /** SDK 0228: whether a page of the range holds what the GPU wrote, which main memory lacks. */
++  bool EnHoldsGPUWrites(u32 start, u32 length) const;
+ 
+  protected:
+   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index b8e5349..68a9fdb 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -10595,8 +10595,16 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+     guest_index_endian =
+         guest_index_endian == xenos::Endian::k8in32 ? xenos::Endian::k8in16 : xenos::Endian::kNone;
+   }
++  // SDK 0228: a vertex shader that gets its index from the host's converted buffer needs that
++  // buffer's byte order; only shaders that load the title's own indices need the title's.
++  const bool en_index_from_host_buffer =
++      !compute_memexport_vertex_count &&
++      primitive_processing_result.host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++      primitive_processing_result.index_buffer_type ==
++          PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted;
+   xenos::Endian index_endian =
+-      (flags & SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad)
++      (flags & SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad) &&
++              !en_index_from_host_buffer
+           ? guest_index_endian
+           : primitive_processing_result.host_shader_index_endian;
+   dirty |= system_constants_.vertex_index_endian != index_endian;

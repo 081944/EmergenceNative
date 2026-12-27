@@ -52,13 +52,18 @@ final class Drivers {
         }
     }
 
+    /** Nexus drives Adreno chips only: on a chip known to be another make it is not offered. */
+    static boolean nexusFits(Context c) {
+        Device.Info i = Device.info(c);
+        return i.gpu.isEmpty() || i.adreno > 0 || i.gpu.toLowerCase(java.util.Locale.ROOT).contains("adreno");
+    }
+
     static String recommended(Context c) {
         // The driver the list recommends for this chip, once it is on the device. Until then the rules below hold,
         // so games keep starting, and the launcher offers the download (wanted()).
         if (customRecommended(c)) return CUSTOM;
         Device.Info i = Device.info(c);
-        boolean adreno = i.adreno > 0 || i.gpu.toLowerCase(java.util.Locale.ROOT).contains("adreno");
-        if (!adreno && !i.gpu.isEmpty()) return DEVICE;
+        if (!nexusFits(c)) return DEVICE;
         // Adreno 8xx: our Turnip draws static on the Odin 3 (830) and players on the Poco F7 (825) never got a minute
         // in, so these start on the device's own driver. That is safe since the runtime's stock-driver mode (own cache,
         // 256 stored pipelines on 2 threads): Thor, Judgment, 2026-12-07, picture, 6 min of play, 4.5 GB left free.
@@ -68,6 +73,7 @@ final class Drivers {
 
     static String chosen(Context c) {
         String v = Prefs.get(c).getString(Prefs.DRIVER, AUTO);
+        if (EMERGENCE.equals(v) && !nexusFits(c)) return AUTO;
         for (String o : ORDER) if (o.equals(v)) return CUSTOM.equals(o) && !hasCustom(c) ? AUTO : o;
         return AUTO;
     }
@@ -84,6 +90,7 @@ final class Drivers {
         int i = 0;
         while (i < ORDER.length && !ORDER[i].equals(v)) i++;
         String n = ORDER[(i + 1) % ORDER.length];
+        if (EMERGENCE.equals(n) && !nexusFits(c)) n = DEVICE;
         if (CUSTOM.equals(n) && !hasCustom(c)) n = AUTO;
         Prefs.get(c).edit().putString(Prefs.DRIVER, n).apply();
     }
@@ -268,7 +275,7 @@ final class Drivers {
             if (err == null) Journal.note("driver downloaded", f.id + " " + f.version);
             return err;
         } catch (IOException e) {
-            Journal.note("driver download failed", f.id + ": " + e);
+            Journal.note("driver download failed", f.id + ": " + e.getClass().getSimpleName());
             return T.t("The driver could not be downloaded. Check the connection and try again.");
         } finally {
             //noinspection ResultOfMethodCallIgnored

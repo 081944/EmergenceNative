@@ -46,6 +46,8 @@ final class Prefs {
     /** When the player last chose End session in the panel over a game (wall clock, ms). */
     static final String SESSION_ENDED = "sessionEnded";
     static final String REDUCE_MOTION = "reduceMotion";
+    /** The launcher's size: 0 = fitted to the screen by itself, 1..4 = one of Ui.SIZES chosen by the player. */
+    static final String INTERFACE_SIZE = "interfaceSize";
     static final String SIMPLE_ART = "simpleArt";
     static final String LOWER_BLACK = "lowerBlack";
     static final String LOWER_ALWAYS_CONTROLS = "lowerAlwaysControls";
@@ -112,6 +114,8 @@ final class Prefs {
      * handheld whose built-in pad shows as two devices works whichever one the game would have listened to.
      */
     static final String SPLIT_PADS = "splitPads";
+    /** The quick keys' buttons, as QuickBinds writes them; absent: the standard ones. Not backed up: another device has other buttons. */
+    static final String QUICK_KEYS = "quickKeys";
 
     /**
      * Gyro aim (owner, 2026-12-09: detected, "defaulted to off"): "off", "aim" (while the left trigger is held) or

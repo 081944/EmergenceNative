@@ -1,0 +1,23 @@
+Subject: EN_ARM_DIRECT_RESOLVE=1: try direct resolves on an old ARM driver all the same
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0232)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: 0227 turns direct resolves off before r45, after a report of a black picture on r44 with
+ another project's renderer. Gears 3 on a Mali-G720 with r44p1 resolves 8.5 megapixels and loads 10.4
+ a frame outdoors at 46 ms of GPU time, so it is worth finding out whether the fault touches ours.
+ With 1 the check leaves them as set. A test; nothing changes when it is unset.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 76c349f..c843221 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -1049,6 +1049,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+       }
+       // r44 was reported black with render target contents taken over directly.
+       en_properties.en_no_direct_resolve = release < 45;
++      // SDK 0233, EN_ARM_DIRECT_RESOLVE=1 (a test): leave them as set all the same.
++      if (const char* const en_keep = std::getenv("EN_ARM_DIRECT_RESOLVE"); en_keep && en_keep[0] == '1') {
++        en_properties.en_no_direct_resolve = false;
++      }
+       // Rectangles made by a geometry shader come out incomplete.
+       en_properties.en_rectangles_in_vertex_shader = true;
+       REXUI_INFO(

@@ -64,10 +64,10 @@ final class FoundCard extends LinearLayout implements Tour.Squeezable {
      * counted: they are optional and most players own only some, so "9 of 16" would read as something missing.
      * They get their own lines below the games.
      */
-    private static int[] score(Context c) {
+    private static int[] score() {
         int have = 0, of = 0;
         for (Games.Game g : Games.ALL) {
-            int in = installed(c, g);
+            int in = installed(g);
             of++; if (in > 0 || AutoSetup.disc(g) != null) have++;
             if (Install.titleUpdate(g) != null) { of++; if (in > 1 || AutoSetup.updateFound(g)) have++; }
         }
@@ -80,10 +80,9 @@ final class FoundCard extends LinearLayout implements Tour.Squeezable {
      * a device with all four games ready said "Found 1 of 8", which read as a failure (Thor, 2026-12-24). What is
      * installed counts as had, and its ticks are set. The same test as the installs step's words (MainActivity.cargoWords).
      */
-    private static int installed(Context c, Games.Game g) {
-        java.io.File home = Games.home(c, g);
-        if (home == null || !new java.io.File(home, "game/default.xex").isFile()) return 0;
-        return Games.waitsForUpdate(home) ? 1 : 2;
+    private static int installed(Games.Game g) {
+        MainActivity a = MainActivity.live;
+        return a != null && a.games != null ? a.games.status(g).installed : 0;
     }
 
     /** "TU 6" from the update's name, whatever language the name is in ("Обновление игры 6" was cut to "Обновлен…"). */
@@ -95,7 +94,7 @@ final class FoundCard extends LinearLayout implements Tour.Squeezable {
 
     private void tick() {
         boolean looking = Finder.allowed() && (!Finder.looked() || Finder.scanning());
-        int[] sc = score(getContext());
+        int[] sc = score();
         String h, s;
         if (!Finder.allowed()) {
             h = T.t("Let Emergence Native find your files");
@@ -117,7 +116,7 @@ final class FoundCard extends LinearLayout implements Tour.Squeezable {
         boolean raam = Prefs.raamWanted(getContext());
         StringBuilder key = new StringBuilder(h).append(s).append(looking).append(raam);
         for (Finder.Found f : Finder.found()) key.append(f.file.getPath());
-        for (Games.Game g : Games.ALL) key.append(AutoSetup.versionNote(g)).append(installed(getContext(), g));
+        for (Games.Game g : Games.ALL) key.append(AutoSetup.versionNote(g)).append(installed(g));
         String c = codeLine();
         key.append(c);
         if (!key.toString().equals(drawn)) {
@@ -161,7 +160,7 @@ final class FoundCard extends LinearLayout implements Tour.Squeezable {
             name.addView(v);
             r.addView(name, new LayoutParams(0, -2, 1));
         }
-        int in = installed(c, g);
+        int in = installed(g);
         r.addView(item(c, in > 0 || AutoSetup.disc(g) != null, looking && in == 0, T.t("Game")), new LayoutParams(Ui.dp(96), -2));
         Install.TitleUpdate tu = Install.titleUpdate(g);
         if (tu != null) r.addView(item(c, in > 1 || AutoSetup.updateFound(g), looking && in < 2, tuShort(tu.name)), new LayoutParams(Ui.dp(84), -2));

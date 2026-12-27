@@ -1,0 +1,592 @@
+Subject: XMA: an interleaved stream keeps to its own packets (on; EN_XMA_LEGACY=1 restores upstream, EN_XMA_TAG=1 counts)
+Base: rexglue-sdk ebac1cf with patches 0001-0220
+Provenance: Emergence Native, Gears 3 engine session (2026-12-24). Ported from Albion Native, Fable 3 session: A0197 (xma-skip-carry) and A0200 (xma-skip-walk), which found and proved both flaws on Fable III's fight music; the carry check follows the Fable 3 session's review.
+License: BSD-3-Clause, as the files it changes
+Reason: With interleaved XMA streams each packet's skip count says how many packets of other
+ streams follow before this stream's next packet. Two places ignored it and read another stream's
+ packet, which FFmpeg rejects ("overflow in spectral RLE" and similar) or reads as a frame of size 0
+ ("There are no bits to copy"), heard as dropped or garbled sounds in busy scenes:
+ - When the stream's next packet lies past the end of the current input buffer (a frame spanning
+   into it in GetNextPacket, or Decode resuming after the buffer swap), upstream used the other
+   buffer's first packet. It now uses packet (next index - packet count) of the other buffer, but
+   only when that packet starts a frame whose 15-bit size field is sane (more than a frame header,
+   not 0x7FFF, at most two packets of data); otherwise packet 0 as upstream. A load can queue a new
+   sound into the other buffer, whose interleave restarts at packet 0, and the check keeps a carry
+   from landing in the wrong packet there.
+ - GetNextPacketReadOffset, passing a packet in which no frame starts, went on to the very next
+   packet. It now steps by that packet's skip count + 1 (skip 0 and 0xFF as before) and reports the
+   index it reached, so a search that runs off the end resumes at the right packet of the other
+   buffer (Albion's pair resumed at the other buffer's first packet there).
+ Single-stream audio (skip 0) behaves exactly as before. Diagnostic switches, read once from the
+ environment (on Android through --en.env= in en_args):
+ - EN_XMA_LEGACY=1: upstream's packet selection, for A/B runs and to rule this patch in or out from
+   a player report without a rebuild.
+ - EN_XMA_TAG=1: one line every 5 s while anything was counted: decoder complaints (FFmpeg errors
+   and warnings), "no bits to copy", and every place where the fixed code can act differently from
+   upstream (carried packets, carried resumes, carries that failed the check and fell back to packet
+   0, skip steps), counted in legacy runs too as "would"; one detail line per such event (both
+   buffers' addresses and their packet headers with each first frame's size field) and per decode
+   that FFmpeg complains about (context, packet, skip, frame size), at most 4000 lines a run.
+   Off, the cost is a cached bool.
+ GetNextPacketReadOffset becomes a public static (it uses no state) so unit tests can call it.
+diff --git a/src/kernel/xma/context.cpp b/src/kernel/xma/context.cpp
+index 6cd1944..7f8bbd4 100644
+--- a/src/kernel/xma/context.cpp
++++ b/src/kernel/xma/context.cpp
+@@ -14,8 +14,12 @@
+  */
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
++#include <string>
+ 
+ #include "kernel/xma/context.h"
+ #include "kernel/xma/decoder.h"
+@@ -38,6 +42,152 @@ namespace rex::kernel {
+ const u32 XMAContext::kBitsPerPacketHeader;
+ const u32 XMAContext::kOutputMaxSizeBytes;
+ 
++namespace {
++// Interleaved-stream packet fixes (ported from Albion Native's Fable 3 A0197/A0200) are on.
++// Diagnostic switches, each read once from the environment (exactly "1"; on Android through
++// --en.env=NAME=1 in en_args):
++//   EN_XMA_LEGACY=1  upstream's packet selection (both fixes off), for A/B runs and player reports.
++//   EN_XMA_TAG=1     one counter line every 5 s while anything was counted.
++bool EnXmaEnvOn(const char* name) {
++  const char* v = std::getenv(name);
++  return v && v[0] == '1' && !v[1];
++}
++bool EnXmaLegacy() {
++  static const bool on = [] {
++    const bool legacy = EnXmaEnvOn("EN_XMA_LEGACY");
++    if (legacy) {
++      REXAPU_INFO("EN_XMA_LEGACY=1: XMA interleaved-stream packet fixes are off (upstream selection)");
++    }
++    return legacy;
++  }();
++  return on;
++}
++
++// Every place where the fixed code can act differently from upstream is counted:
++std::atomic<u32> en_xma_carries{0};         // GetNextPacket: a packet past the other buffer's first
++std::atomic<u32> en_xma_fallbacks{0};       // a carry that failed the check: packet 0 as upstream
++std::atomic<u32> en_xma_resume_carries{0};  // Decode resume: past the new buffer's first packet
++std::atomic<u32> en_xma_skip_steps{0};      // steps over a no-frame packet by its skip count
++std::atomic<u32> en_xma_complaints{0};  // FFmpeg error and warning lines
++std::atomic<u32> en_xma_no_bits{0};     // "There are no bits to copy"
++std::atomic<i64> en_xma_tag_last_ms{0};
++
++// EN_XMA_TAG: the frame being decoded on this thread, so an FFmpeg complaint names its source.
++struct EnXmaDecoding {
++  bool active = false;
++  bool named = false;
++  u32 id = 0, read_offset = 0, packet = 0, packets = 0, skip = 0, frame_size = 0;
++};
++thread_local EnXmaDecoding en_xma_decoding;
++
++// EN_XMA_TAG detail lines per run, at most (the counters go on).
++std::atomic<u32> en_xma_detail_lines{0};
++bool EnXmaDetail() {
++  return en_xma_detail_lines.fetch_add(1, std::memory_order_relaxed) < 4000;
++}
++
++// The 15-bit size field of the first frame that starts in a packet; false when no frame starts
++// there or the field runs into the next packet (split).
++bool FirstFrameSizeField(const u8* p, u32* size, bool* split) {
++  const u32 offset = xma::GetPacketFrameOffset(p);
++  *split = false;
++  if (offset > XMAContext::kMaxFrameSizeInBits) {
++    return false;
++  }
++  if (offset + XMAContext::kBitsPerFrameHeader > XMAContext::kBitsPerPacket) {
++    *split = true;
++    return false;
++  }
++  u32 v = 0;
++  for (u32 b = offset; b < offset + XMAContext::kBitsPerFrameHeader; ++b) {
++    v = (v << 1) | ((p[b >> 3] >> (7 - (b & 7))) & 1);
++  }
++  *size = v;
++  return true;
++}
++
++// EN_XMA_TAG detail: packet headers as frames/offset/skip/size, where offset is the first frame's
++// bit offset in the packet and size that frame's 15-bit size field ("-": no frame starts there).
++std::string EnXmaHeads(const u8* buffer, u32 first, u32 count, u32 n) {
++  std::string s;
++  for (u32 i = first; i < count && i < first + n; ++i) {
++    const u8* p = buffer + size_t{i} * XMAContext::kBytesPerPacket;
++    const u32 offset = xma::GetPacketFrameOffset(p);
++    if (!s.empty()) {
++      s += ' ';
++    }
++    // The 15-bit size field of the first frame that starts in the packet: "split" when it runs
++    // into the next packet.
++    u32 field = 0;
++    bool split = false;
++    const std::string size = FirstFrameSizeField(p, &field, &split) ? std::to_string(field)
++                             : split                                  ? std::string("split")
++                                                                      : std::string("-");
++    s += std::to_string(i) + ':' + std::to_string(xma::GetPacketFrameCount(p)) + '/' +
++         (offset > XMAContext::kMaxFrameSizeInBits ? std::string("-") : std::to_string(offset)) +
++         '/' + std::to_string(xma::GetPacketSkipCount(p)) + '/' + size;
++  }
++  return s;
++}
++
++void EnXmaTagFlush() {
++  const i64 now = std::chrono::duration_cast<std::chrono::milliseconds>(
++                      std::chrono::steady_clock::now().time_since_epoch())
++                      .count();
++  i64 last = en_xma_tag_last_ms.load(std::memory_order_relaxed);
++  if (last == 0) {
++    en_xma_tag_last_ms.compare_exchange_strong(last, now);
++    return;
++  }
++  if (now - last < 5000 || !en_xma_tag_last_ms.compare_exchange_strong(last, now)) {
++    return;
++  }
++  const u32 carries = en_xma_carries.exchange(0), steps = en_xma_skip_steps.exchange(0),
++            complaints = en_xma_complaints.exchange(0), no_bits = en_xma_no_bits.exchange(0),
++            resumes = en_xma_resume_carries.exchange(0), fallbacks = en_xma_fallbacks.exchange(0);
++  if (carries | steps | complaints | no_bits | resumes | fallbacks) {
++    REXAPU_INFO(
++        "xma 5 s: {} decoder complaints, {} no-bits, {} carried packets, {} carried resumes, {} "
++        "carry fallbacks to packet 0, {} skip steps{}",
++        complaints, no_bits, carries, resumes, fallbacks, steps, EnXmaLegacy() ? " (legacy)" : "");
++  }
++}
++}  // namespace
++
++bool XMAContext::CarriedPacketStartsFrame(const u8* packet) {
++  u32 size = 0;
++  bool split = false;
++  if (!FirstFrameSizeField(packet, &size, &split)) {
++    return false;
++  }
++  return size > kBitsPerFrameHeader && size != xma::kMaxFrameLength &&
++         size <= 2 * (kBitsPerPacket - kBitsPerPacketHeader);
++}
++
++bool XMAContext::TagOn() {
++  static const bool on = [] {
++    const bool tag = EnXmaEnvOn("EN_XMA_TAG");
++    if (tag) {
++      REXAPU_INFO("EN_XMA_TAG=1: XMA counters every 5 s{}", EnXmaLegacy() ? " (legacy)" : "");
++    }
++    return tag;
++  }();
++  return on;
++}
++
++void XMAContext::TagComplaint() {
++  en_xma_complaints.fetch_add(1, std::memory_order_relaxed);
++  EnXmaDecoding& d = en_xma_decoding;
++  if (d.active && !d.named) {
++    d.named = true;
++    if (EnXmaDetail()) REXAPU_INFO(
++        "xma tag: complaint from context {}: read offset {} (packet {} of {}), skip {}, frame "
++        "size {}{}",
++        d.id, d.read_offset, d.packet, d.packets, d.skip, d.frame_size,
++        EnXmaLegacy() ? " (legacy)" : "");
++  }
++}
++
+ XMAContext::XMAContext()
+     : work_completion_event_(rex::platform::Event::CreateAutoResetEvent(false)) {}
+ 
+@@ -279,11 +429,56 @@ const u8* XMAContext::GetNextPacket(XMA_CONTEXT_DATA* data, u32 next_packet_inde
+     REXAPU_FAIL(nullptr, "XMAContext {}: Buffer marked valid but has null pointer!", GetID());
+   }
+ 
+-  return GetAddressSpace()->TranslatePhysical(next_buffer_address);
++  // With interleaved streams the skip count can carry the stream's next packet past the end of this
++  // buffer: it is that many packets into the other buffer, not that buffer's first packet (which
++  // belongs to another stream). EN_XMA_LEGACY=1 restores upstream's first packet.
++  const u32 index_in_next = next_packet_index - current_input_packet_count;
++  const u32 next_count = data->GetInputBufferPacketCount(next_buffer_index);
++  // EN_XMA_TAG: one line per frame that spans into the other buffer at a packet other than its
++  // first, with both buffers' addresses and packet headers.
++  auto tag_span = [&](std::atomic<u32>& counter, const char* outcome) {
++    counter.fetch_add(1, std::memory_order_relaxed);
++    const u8* current = GetAddressSpace()->TranslatePhysical(data->GetCurrentInputBufferAddress());
++    if (EnXmaDetail()) REXAPU_INFO(
++        "xma tag: context {} frame spans into packet {} of the other buffer; current buffer {:08X} "
++        "last [{}]; other buffer {:08X} of {} [{}], carried [{}]: {}",
++        GetID(), index_in_next, data->GetCurrentInputBufferAddress(),
++        EnXmaHeads(current, current_input_packet_count ? current_input_packet_count - 1 : 0,
++                   current_input_packet_count, 1),
++        next_buffer_address, next_count,
++        EnXmaHeads(GetAddressSpace()->TranslatePhysical(next_buffer_address), 0, next_count, 4),
++        EnXmaHeads(GetAddressSpace()->TranslatePhysical(next_buffer_address), index_in_next,
++                   next_count, 1),
++        outcome);
++  };
++  u8* next_buffer = GetAddressSpace()->TranslatePhysical(next_buffer_address);
++  if (index_in_next == 0) {
++    return next_buffer;  // as upstream
++  }
++  if (EnXmaLegacy()) {
++    if (TagOn()) {
++      tag_span(en_xma_carries, "legacy takes its first packet");
++    }
++    return next_buffer;
++  }
++  // Carry only when the carried packet looks like this stream going on; otherwise (a buffer too
++  // short for it, or a new interleave queued at a load) packet 0, as upstream.
++  if (index_in_next >= next_count ||
++      !CarriedPacketStartsFrame(next_buffer + size_t{index_in_next} * kBytesPerPacket)) {
++    if (TagOn()) {
++      tag_span(en_xma_fallbacks, "failed the check, packet 0 as upstream");
++    }
++    return next_buffer;
++  }
++  if (TagOn()) {
++    tag_span(en_xma_carries, "carried there");
++  }
++  return next_buffer + size_t{index_in_next} * kBytesPerPacket;
+ }
+ 
+ u32 XMAContext::GetNextPacketReadOffset(u8* buffer, u32 next_packet_index,
+-                                        u32 current_input_packet_count) {
++                                        u32 current_input_packet_count, u32* end_packet_index,
++                                        bool step_by_skip) {
+   while (next_packet_index < current_input_packet_count) {
+     u8* next_packet = buffer + size_t{next_packet_index} * kBytesPerPacket;
+     const u32 packet_frame_offset = xma::GetPacketFrameOffset(next_packet);
+@@ -291,9 +486,26 @@ u32 XMAContext::GetNextPacketReadOffset(u8* buffer, u32 next_packet_index,
+     if (packet_frame_offset <= kMaxFrameSizeInBits) {
+       return (next_packet_index * kBitsPerPacket) + packet_frame_offset;
+     }
+-    next_packet_index++;
++    // No frame starts in this packet (a frame from an earlier packet fills it). The stream's next
++    // packet is this packet's skip count + 1 further on; the very next packet may belong to another
++    // interleaved stream or be empty.
++    const u8 skip = xma::GetPacketSkipCount(next_packet);
++    if (!step_by_skip || skip == 0 || skip == 0xFF) {
++      if (!step_by_skip && skip != 0 && skip != 0xFF && TagOn()) {
++        en_xma_skip_steps.fetch_add(1, std::memory_order_relaxed);  // legacy: would have stepped
++      }
++      next_packet_index++;
++      continue;
++    }
++    next_packet_index += u32{skip} + 1;
++    if (TagOn()) {
++      en_xma_skip_steps.fetch_add(1, std::memory_order_relaxed);
++    }
+   }
+ 
++  if (end_packet_index) {
++    *end_packet_index = next_packet_index;
++  }
+   return kBitsPerPacketHeader;
+ }
+ 
+@@ -500,6 +712,9 @@ bool XMAContext::DecodePacket(AVCodecContext* av_context, const AVPacket* av_pac
+ 
+ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+   REX_PROFILE_SCOPE("apu");
++  if (TagOn()) {
++    EnXmaTagFlush();
++  }
+ 
+   if (!data->IsAnyInputBufferValid()) {
+     return;
+@@ -559,7 +774,8 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+ 
+   if (skip_count == 0xFF) {
+     u32 next_input_offset =
+-        GetNextPacketReadOffset(current_input_buffer, packet_index + 1, current_input_packet_count);
++        GetNextPacketReadOffset(current_input_buffer, packet_index + 1, current_input_packet_count,
++                                nullptr, !EnXmaLegacy());
+     if (next_input_offset == kBitsPerPacketHeader) {
+       SwapInputBuffer(data);
+     }
+@@ -602,6 +818,9 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+ 
+   if (bits_to_copy == 0) {
+     REXAPU_ERROR("XMAContext {}: There are no bits to copy!", GetID());
++    if (TagOn()) {
++      en_xma_no_bits.fetch_add(1, std::memory_order_relaxed);
++    }
+     SwapInputBuffer(data);
+     return;
+   }
+@@ -636,7 +855,20 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+     carry_valid_ = false;
+   }
+   PreparePacket(packet_info.current_frame_size, padding_start);
++  if (TagOn()) {
++    en_xma_decoding = {true,
++                       false,
++                       GetID(),
++                       static_cast<u32>(data->input_buffer_read_offset),
++                       static_cast<u32>(packet_index),
++                       current_input_packet_count,
++                       skip_count,
++                       packet_info.current_frame_size};
++  }
+   const bool decoded = DecodePacket(av_context_, av_packet_, av_frame_);
++  if (TagOn()) {
++    en_xma_decoding.active = false;
++  }
+   if (decoded) {
+     ConvertFrame(reinterpret_cast<const u8**>(&av_frame_->data), static_cast<bool>(data->is_stereo),
+                  decoded_frame_.data());
+@@ -680,19 +912,62 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+     return;
+   }
+ 
++  u32 end_packet_index = next_packet_index;
+   u32 next_input_offset =
+-      GetNextPacketReadOffset(current_input_buffer, next_packet_index, current_input_packet_count);
++      GetNextPacketReadOffset(current_input_buffer, next_packet_index, current_input_packet_count,
++                              &end_packet_index, !EnXmaLegacy());
+ 
+   if (next_input_offset == kBitsPerPacketHeader) {
+     SwapInputBuffer(data);
+     if (data->IsAnyInputBufferValid()) {
+-      next_input_offset = xma::GetPacketFrameOffset(
+-          GetAddressSpace()->TranslatePhysical(data->GetCurrentInputBufferAddress()));
+-
+-      if (next_input_offset > kMaxFrameSizeInBits) {
++      // Resume where the stream's next packet lies in the new buffer (past its first packet when
++      // the skip count carried over the end of the old one).
++      const u32 wanted_carry = end_packet_index > current_input_packet_count
++                                   ? end_packet_index - current_input_packet_count
++                                   : 0;
++      const u32 new_count = data->GetCurrentInputBufferPacketCount();
++      u8* new_buffer = GetAddressSpace()->TranslatePhysical(data->GetCurrentInputBufferAddress());
++      // EN_XMA_TAG: one line per resume that carries (or, in legacy runs, would carry), with both
++      // buffers' addresses, the old buffer's packets from the decoded one on and the new buffer's
++      // first packets, so a load-time carry into a restarted interleave can be told apart.
++      auto tag_resume = [&](std::atomic<u32>& counter, const char* outcome) {
++        counter.fetch_add(1, std::memory_order_relaxed);
++        if (EnXmaDetail()) REXAPU_INFO(
++            "xma tag: context {} resume {} carry {} (packet {} skip {} of {}, walked to {}); old "
++            "buffer {:08X} [{}]; new buffer {:08X} of {} [{}], carried [{}]: {}",
++            GetID(), EnXmaLegacy() ? "would" : "does", wanted_carry, packet_index, skip_count,
++            current_input_packet_count, end_packet_index,
++            data->GetInputBufferAddress(data->current_buffer ^ 1),
++            EnXmaHeads(current_input_buffer, static_cast<u32>(packet_index),
++                       current_input_packet_count, 4),
++            data->GetCurrentInputBufferAddress(), new_count, EnXmaHeads(new_buffer, 0, new_count, 4),
++            EnXmaHeads(new_buffer, wanted_carry, new_count, 1), outcome);
++      };
++      // Carry only when the carried packet looks like this stream going on; otherwise (a buffer
++      // too short for it, or a new interleave queued at a load) packet 0, as upstream.
++      u32 carry_index = 0;
++      if (wanted_carry > 0) {
++        if (EnXmaLegacy()) {
++          if (TagOn()) {
++            tag_resume(en_xma_resume_carries, "legacy resumes at the new buffer's first packet");
++          }
++        } else if (wanted_carry < new_count &&
++                   CarriedPacketStartsFrame(new_buffer + size_t{wanted_carry} * kBytesPerPacket)) {
++          carry_index = wanted_carry;
++          if (TagOn()) {
++            tag_resume(en_xma_resume_carries, "resumed there");
++          }
++        } else if (TagOn()) {
++          tag_resume(en_xma_fallbacks, "failed the check, packet 0 as upstream");
++        }
++      }
++      const u32 frame_offset =
++          xma::GetPacketFrameOffset(new_buffer + size_t{carry_index} * kBytesPerPacket);
++      if (frame_offset > kMaxFrameSizeInBits) {
+         SwapInputBuffer(data);
+         return;
+       }
++      next_input_offset = carry_index * kBitsPerPacket + frame_offset;
+     }
+   }
+   data->input_buffer_read_offset = next_input_offset;
+diff --git a/src/kernel/xma/context.h b/src/kernel/xma/context.h
+index 106e9b7..be45201 100644
+--- a/src/kernel/xma/context.h
++++ b/src/kernel/xma/context.h
+@@ -173,6 +173,31 @@ class XMAContext {
+   explicit XMAContext();
+   ~XMAContext();
+ 
++  /**
++   * Bit offset of the next frame start in `buffer`, searching from packet `next_packet_index` and
++   * stepping over a packet with no frame start by its skip count + 1 (its stream's next packet).
++   * Returns kBitsPerPacketHeader when none is found in this buffer; `end_packet_index` then gets the
++   * packet index the search reached, which can lie past the end (in the other input buffer).
++   * With `step_by_skip` false it steps by one packet, as upstream did (EN_XMA_LEGACY=1).
++   */
++  static u32 GetNextPacketReadOffset(u8* buffer, u32 next_packet_index,
++                                     u32 current_input_packet_count,
++                                     u32* end_packet_index = nullptr, bool step_by_skip = true);
++
++  /**
++   * Whether a packet the skip count carries into (in the other input buffer) looks like the same
++   * stream going on: a frame starts in it and that frame's 15-bit size field is sane (more than a
++   * frame header, not the 0x7FFF end mark, at most two packets of data). A load can queue a new
++   * sound into the other buffer, whose interleave restarts at its packet 0; then the carry would
++   * land in the wrong packet, so the caller falls back to packet 0 as upstream does.
++   */
++  static bool CarriedPacketStartsFrame(const u8* packet);
++
++  /** EN_XMA_TAG=1: count decoder events for a line every 5 s (read once). */
++  static bool TagOn();
++  /** Counts one FFmpeg error or warning line (call only when TagOn()). */
++  static void TagComplaint();
++
+   int Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr);
+   bool Work();
+ 
+@@ -210,7 +235,6 @@ class XMAContext {
+   u32 GetAmountOfBitsToRead(u32 remaining_stream_bits, u32 frame_size);
+   const u8* GetNextPacket(XMA_CONTEXT_DATA* data, u32 next_packet_index,
+                           u32 current_input_packet_count) const;
+-  u32 GetNextPacketReadOffset(u8* buffer, u32 next_packet_index, u32 current_input_packet_count);
+   u8* GetCurrentInputBuffer(XMA_CONTEXT_DATA* data) const;
+ 
+   /**
+diff --git a/src/kernel/xma/decoder.cpp b/src/kernel/xma/decoder.cpp
+index 9d6ae97..17cfb84 100644
+--- a/src/kernel/xma/decoder.cpp
++++ b/src/kernel/xma/decoder.cpp
+@@ -43,6 +43,9 @@ void AVLogCallback([[maybe_unused]] void* avcl, int level, const char* fmt, va_l
+   if (!GetRuntimeSettings().ffmpeg_verbose.Get() && level > AV_LOG_WARNING) {
+     return;
+   }
++  if (level <= AV_LOG_WARNING && XMAContext::TagOn()) {
++    XMAContext::TagComplaint();
++  }
+ 
+   string::StringBuffer buff;
+   buff.AppendVarargs(fmt, va);
+diff --git a/tests/unit/kernel/xma_decoder_test.cpp b/tests/unit/kernel/xma_decoder_test.cpp
+index 3c2cc74..1b02a05 100644
+--- a/tests/unit/kernel/xma_decoder_test.cpp
++++ b/tests/unit/kernel/xma_decoder_test.cpp
+@@ -29,6 +29,122 @@
+ 
+ using rex::kernel::X_STATUS;
+ 
++namespace {
++
++// XMA2 packet header: frame count (6 bits), first frame offset (15 bits, 0x7FFF = no frame starts
++// here), metadata (3 bits), skip count (8 bits).
++void SetXmaPacketHeader(std::vector<rex::u8>& buffer, rex::u32 index, rex::u32 frame_offset,
++                        rex::u8 skip) {
++  rex::u8* p = buffer.data() + size_t{index} * rex::kernel::XMAContext::kBytesPerPacket;
++  p[0] = static_cast<rex::u8>((1 << 2) | ((frame_offset >> 13) & 0x3));
++  p[1] = static_cast<rex::u8>(frame_offset >> 5);
++  p[2] = static_cast<rex::u8>(((frame_offset & 0x1F) << 3) | 1);
++  p[3] = skip;
++}
++
++// Writes the 15-bit size field of the frame starting at bit `frame_offset` of the packet's data
++// (the header's offset field + 32 is where it lies in the packet).
++void SetXmaFrameSize(std::vector<rex::u8>& buffer, rex::u32 index, rex::u32 frame_offset,
++                     rex::u32 size) {
++  rex::u8* p = buffer.data() + size_t{index} * rex::kernel::XMAContext::kBytesPerPacket;
++  const rex::u32 at = frame_offset + 32;
++  for (rex::u32 i = 0; i < 15; ++i) {
++    const rex::u32 b = at + i;
++    const rex::u8 bit = static_cast<rex::u8>((size >> (14 - i)) & 1);
++    p[b >> 3] = static_cast<rex::u8>((p[b >> 3] & ~(0x80 >> (b & 7))) | (bit << (7 - (b & 7))));
++  }
++}
++
++}  // namespace
++
++REX_TEST_CASE("An XMA carry is taken only into a packet that starts a frame of a sane size",
++              "[kernel][xma]") {
++  using rex::kernel::XMAContext;
++  std::vector<rex::u8> buffer(5 * XMAContext::kBytesPerPacket, 0);
++  SetXmaPacketHeader(buffer, 0, 40, 1);  // a frame of 1000 bits: the same stream going on
++  SetXmaFrameSize(buffer, 0, 40, 1000);
++  SetXmaPacketHeader(buffer, 1, 0x7FFF, 1);  // no frame starts here
++  SetXmaPacketHeader(buffer, 2, 40, 1);      // size field 0x7FFF: the end mark, not a frame
++  SetXmaFrameSize(buffer, 2, 40, 0x7FFF);
++  SetXmaPacketHeader(buffer, 3, 40, 1);  // size field 10: shorter than a frame header
++  SetXmaFrameSize(buffer, 3, 40, 10);
++  SetXmaPacketHeader(buffer, 4, 40, 1);  // size field beyond two packets of data
++  SetXmaFrameSize(buffer, 4, 40, 2 * (XMAContext::kBitsPerPacket - 32) + 1);
++
++  const auto packet = [&](rex::u32 i) {
++    return buffer.data() + size_t{i} * XMAContext::kBytesPerPacket;
++  };
++  CHECK(XMAContext::CarriedPacketStartsFrame(packet(0)));
++  CHECK_FALSE(XMAContext::CarriedPacketStartsFrame(packet(1)));
++  CHECK_FALSE(XMAContext::CarriedPacketStartsFrame(packet(2)));
++  CHECK_FALSE(XMAContext::CarriedPacketStartsFrame(packet(3)));
++  CHECK_FALSE(XMAContext::CarriedPacketStartsFrame(packet(4)));
++}
++
++REX_TEST_CASE("The XMA carry check's edges: sizes 15 and 16, two packets, the last frame start",
++              "[kernel][xma]") {
++  using rex::kernel::XMAContext;
++  constexpr rex::u32 kTwoPackets = 2 * (XMAContext::kBitsPerPacket - 32);
++  constexpr rex::u32 kLastStart = XMAContext::kMaxFrameSizeInBits - 32;  // header field value
++  std::vector<rex::u8> buffer(8 * XMAContext::kBytesPerPacket, 0);
++  SetXmaPacketHeader(buffer, 0, 40, 1);
++  SetXmaFrameSize(buffer, 0, 40, 15);  // only a frame header: not a frame
++  SetXmaPacketHeader(buffer, 1, 40, 1);
++  SetXmaFrameSize(buffer, 1, 40, 16);  // the smallest accepted
++  SetXmaPacketHeader(buffer, 2, 40, 1);
++  SetXmaFrameSize(buffer, 2, 40, kTwoPackets);  // exactly two packets of data: accepted
++  SetXmaPacketHeader(buffer, 3, kLastStart, 1);  // a frame starting at bit 16352, the last allowed
++  SetXmaFrameSize(buffer, 3, kLastStart, 500);
++  SetXmaPacketHeader(buffer, 4, kLastStart + 1, 1);  // one bit later: no frame starts here
++  SetXmaPacketHeader(buffer, 5, 0, 1);               // a frame right after the packet header
++  SetXmaFrameSize(buffer, 5, 0, 500);
++  // Packet 6 stays all zero: offset field 0 but size field 0, not a frame.
++
++  const auto packet = [&](rex::u32 i) {
++    return buffer.data() + size_t{i} * XMAContext::kBytesPerPacket;
++  };
++  CHECK_FALSE(XMAContext::CarriedPacketStartsFrame(packet(0)));
++  CHECK(XMAContext::CarriedPacketStartsFrame(packet(1)));
++  CHECK(XMAContext::CarriedPacketStartsFrame(packet(2)));
++  CHECK(XMAContext::CarriedPacketStartsFrame(packet(3)));
++  CHECK_FALSE(XMAContext::CarriedPacketStartsFrame(packet(4)));
++  CHECK(XMAContext::CarriedPacketStartsFrame(packet(5)));
++  CHECK_FALSE(XMAContext::CarriedPacketStartsFrame(packet(6)));
++}
++
++REX_TEST_CASE("The XMA next-frame search steps over a packet with no frame start by its skip count",
++              "[kernel][xma]") {
++  using rex::kernel::XMAContext;
++  // Two interleaved streams: packets 0 and 2 belong to stream A (skip 1), 1 and 3 to stream B.
++  std::vector<rex::u8> buffer(4 * XMAContext::kBytesPerPacket, 0);
++  SetXmaPacketHeader(buffer, 0, 0x7FFF, 1);  // A: no frame starts here
++  SetXmaPacketHeader(buffer, 1, 40, 1);      // B: a frame starts at bit 40 + 32
++  SetXmaPacketHeader(buffer, 2, 100, 1);     // A: its next frame starts at bit 100 + 32
++  SetXmaPacketHeader(buffer, 3, 7, 1);
++
++  // Stream A must continue in packet 2, not in stream B's packet 1.
++  CHECK(XMAContext::GetNextPacketReadOffset(buffer.data(), 0, 4) ==
++            2 * XMAContext::kBitsPerPacket + 100 + 32);
++  // With EN_XMA_LEGACY=1 the search keeps upstream's step of one packet.
++  CHECK(XMAContext::GetNextPacketReadOffset(buffer.data(), 0, 4, nullptr, false) ==
++        XMAContext::kBitsPerPacket + 40 + 32);
++}
++
++REX_TEST_CASE("The XMA next-frame search reports how far past the buffer end the stream continues",
++              "[kernel][xma]") {
++  using rex::kernel::XMAContext;
++  std::vector<rex::u8> buffer(3 * XMAContext::kBytesPerPacket, 0);
++  SetXmaPacketHeader(buffer, 0, 10, 2);
++  SetXmaPacketHeader(buffer, 1, 0x7FFF, 3);  // no frame start, and its stream skips 3 packets
++  SetXmaPacketHeader(buffer, 2, 20, 2);       // another stream's packet
++
++  rex::u32 end = 0;
++  CHECK(XMAContext::GetNextPacketReadOffset(buffer.data(), 1, 3, &end) ==
++            XMAContext::kBitsPerPacketHeader);
++  // 1 + 3 + 1 = 5: packet 2 of the other input buffer, where decoding must resume.
++  CHECK(end == 5);
++}
++
+ REX_TEST_CASE("An XMA decoder destroyed without Shutdown stops its worker", "[kernel][xma]") {
+   rex::test::KernelFixture fixture;
+   auto decoder = std::make_unique<rex::kernel::XMADecoder>(

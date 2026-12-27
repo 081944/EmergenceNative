@@ -24,6 +24,8 @@ F = f"/sdcard/Android/data/{PKG}/files"
 
 
 def main():
+    import device_guard
+    device_guard.retired("startup_time.py", "it starts, ends or sleeps the device without checking whose game is running")
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--shot", action="store_true")

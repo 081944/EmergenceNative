@@ -233,7 +233,6 @@ A folder named "	Папка с именем «
  folder inside it into content > your profile.	 в папку content > профиль.
 Demo data	Демонстрационные данные
 Sections	Разделы
-One app. Your own game files.	Одно приложение для твоих копий игр.
 Details	Подробнее
 Set your name	Задай имя
 Player name, 	Имя игрока, 
@@ -429,6 +428,10 @@ This copy of Gears of War 3 is a different pressing or version than this build w
 Not enough free space: the game needs {0} GB and {1} GB is free.	Недостаточно свободного места: игре нужно {0} ГБ, свободно {1} ГБ.
 A file changed or could not be read completely while copying: {0}	Файл изменился или не был прочитан полностью при копировании: {0}
 A copied file did not read back correctly ({0}). The device's storage may be failing or full. Your original files are unchanged.	Скопированный файл не прочитался правильно ({0}). Возможно, память устройства неисправна или заполнена. Твои исходные файлы не изменены.
+Some of the game's files are damaged or have been changed (first one found: {0}). Emergence Native needs an unmodified copy of the disc. Make a fresh copy of your disc, then choose it again under Set up.	Некоторые файлы игры повреждены или изменены (первый найденный: {0}). Emergence Native нужна копия диска без изменений. Сделай новую копию своего диска и снова выбери её в разделе «Настроить».
+Some files of this copy differ from the disc's own list ({1} in all, the first is {0}). The game may stop or misbehave where they are used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	Некоторые файлы этой копии не совпадают со списком на самом диске (всего: {1}, первый: {0}). Там, где они используются, игра может остановиться или работать неправильно. Чтобы заменить её, удали игру (сохранения можно оставить) и настрой её заново с новой копии твоего диска.
+Files of one or more languages differ from the disc's own list ({1} in all, the first is {0}). The game may stop with a disc error when one of those languages is used. To replace it, remove the game (your saves can stay) and set it up again from a fresh copy of your disc.	Файлы одного или нескольких языков не совпадают со списком на самом диске (всего: {1}, первый: {0}). При использовании одного из этих языков игра может остановиться с ошибкой диска. Чтобы заменить её, удали игру (сохранения можно оставить) и настрой её заново с новой копии твоего диска.
+Installed, but some files differ	Установлено, но некоторые файлы отличаются
 Unknown extra content.	Неизвестное дополнение.
 Install Gears of War 3 first; extra content is added to the installed game.	Сначала установи Gears of War 3, затем выбери свой файл дополнения.
 That file can no longer be read. Pick it again.	Этот файл больше не читается. Выбери его снова.
@@ -1106,7 +1109,7 @@ Rumble 	Вибрация:
  effects	 эффекты
 Overlay on the left	Панель слева
 Lower screen dims	Нижний экран тускнеет
-Quick keys on Select	Быстрые клавиши на Select
+Quick keys on %s	Быстрые клавиши на %s
 No name yet	Имя пока не задано
 Sharing: 	Отправка данных: 
 Fix or report	Исправить или сообщить
@@ -1162,7 +1165,6 @@ Each controller is its own player. Off: every controller plays as player 1. Used
 What the second screen does during a game	Что делает второй экран во время игры
 Goes black	Становится чёрным
 Hold Select in a game: right stick for brightness, bumpers for volume	Удерживай Select в игре: правый стик — яркость, бамперы — громкость
-In a game, hold Select and push the right stick up or down for brightness, or press the right or left bumper for volume up or down. A short press of Select still goes to the game.	В игре удерживай Select и двигай правый стик вверх или вниз, чтобы менять яркость, или нажимай правый или левый бампер, чтобы прибавить или убавить громкость. Короткое нажатие Select по-прежнему передаётся игре.
 Help improve the ports	Помоги улучшить порты
 Anonymous. Everything: a player count, and after you play frame rates, slow moments and your chip. Count only: the player count. No account, no saves, no names.	Анонимно. Всё: счётчик игроков, а после игры — частота кадров, замедления и твой чип. Только счётчик: один счётчик игроков. Без аккаунта, без сохранений, без имён.
 Broken picture, a game closing, slow play: pick one and get a fix	Искажённая картинка, игра закрывается, игра тормозит: выбери одно и получи решение
@@ -1343,6 +1345,16 @@ Higher turns faster for the same thumb movement	Чем выше, тем быст
 A stick appears under each thumb: left to move, right to look. Flick the weapons button to change weapon. Tap the left stick twice to click it.	Под каждым большим пальцем появляется стик: левый для движения, правый для обзора. Смахни кнопку оружия, чтобы сменить оружие. Дважды коснись левого стика, чтобы нажать его.
 In menus only the stick, A, B, X and Y show: the stick moves, A chooses and B goes back. The tags on the top edge are the session panel, Pause and Scores.	В меню видны только стик, A, B, X и Y: стик перемещает, A выбирает, B возвращает. Метки у верхнего края — панель сеанса, Пауза и Счёт.
 40 is the recommended step up: smoother, more battery, and it needs a 120 Hz screen. 60 is experimental and demanding: only the strongest chips hold it, and the device runs hot. Go back to 30 if anything moves at the wrong speed. Used from the next start	40 — рекомендуемый шаг: плавнее, больше расход заряда, нужен экран 120 Гц. 60 — экспериментальный и требовательный режим: его держат только самые мощные чипы, и устройство сильно греется. Вернись к 30, если что-то движется с неправильной скоростью. Действует со следующего запуска
+Mali graphics chips can play now. Support is new and ongoing: in our tests a fast tablet runs the games at about 20 to 30 frames per second, and more speed is on the way.	Теперь можно играть и на графических чипах Mali. Поддержка новая и продолжает развиваться: в наших тестах быстрый планшет выдаёт в играх около 20–30 кадров в секунду, и скорость будет расти.
+Gears of War has the 40 and 60 frame rates too, so all four games offer them on their Details page. 60 is demanding and not steady everywhere.	В Gears of War тоже появились 40 и 60 кадров, так что теперь они есть во всех четырёх играх на странице «Подробнее». 60 — требовательный режим и держится не везде.
+Achievements have a new card: it breaks out of the ground, with a sound of its own.	У достижений новая карточка: она вырывается из-под земли со своим звуком.
+Choose your own buttons for brightness and volume, back paddles included: Settings > In game > Quick keys.	Выбери свои кнопки для яркости и громкости, в том числе задние лепестки: Настройки > В игре > Быстрые клавиши.
+Interface size makes the launcher larger or smaller, and tablets are fitted by themselves.	«Размер интерфейса» делает лаунчер крупнее или мельче, а на планшетах он подбирается сам.
+In the Library, Select changes your name. LB and RB now go around at the ends of the menu.	В Библиотеке Select меняет твоё имя. LB и RB теперь переходят по кругу на краях меню.
+Gears of War: Judgment: lights no longer shine through walls.	Gears of War: Judgment: свет больше не проходит сквозь стены.
+Gears of War 3: flashes of broken picture in cutscenes are fixed, and Horde bots come as different characters.	Gears of War 3: исправлены вспышки искажённой картинки в роликах, а боты в Орде теперь разные персонажи.
+Touch controls: swipe up to bring them back in a part you can still play, and put the Aim button on either side.	Сенсорное управление: проведи вверх, чтобы вернуть его там, где ещё можно играть, и размести кнопку прицела с любой стороны.
+A game that still needs its title update says so before it starts, and reading your storage no longer holds the launcher up.	Если игре ещё нужно обновление, об этом сказано до запуска, а чтение хранилища больше не задерживает лаунчер.
 Touch controls: play without a controller. A stick under each thumb, a smaller set in menus, and they leave the picture in cutscenes. Settings > In game > Touch controls.	Сенсорное управление: играй без контроллера. Стик под каждым большим пальцем, сокращённый набор в меню, а в роликах элементы исчезают с экрана. Настройки > В игре > Сенсорное управление.
 New, and only in Emergence Native: bot teammates in Horde for Gears of War 2 and 3. Switch it on from a game's Details page.	Новое, и только в Emergence Native: боты-напарники в Орде в Gears of War 2 и 3. Включи это на странице «Подробнее» игры.
 New frame rates for Gears of War 2 and 3 on each game's Details page: 40 is the recommended step up, 60 is experimental and demanding.	Новые значения частоты кадров для Gears of War 2 и 3 на странице «Подробнее» каждой игры: 40 — рекомендуемый шаг, 60 — экспериментальный и требовательный режим.
@@ -1368,7 +1380,7 @@ Bot	Бот
 Your Horde squad: you and four bot teammates	Твой отряд в Орде: ты и четыре бота-напарника
 Hold one you ticked yourself to untick it.	Удерживай предмет, отмеченный вручную, чтобы снять отметку.
 Swipe to move  ·  Tap to choose	Смахни для перемещения  ·  Коснись для выбора
-In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Pause and Scores.	В меню управлением служит весь экран: смахни для перемещения, коснись для выбора. B, X и Y расположены у правого края, бамперы и триггеры — сверху. Метки у верхнего края — панель сеанса, Пауза и Счёт.
+In menus the whole screen is the control: swipe to move, tap to choose. B, X and Y sit on the right edge, the bumpers and triggers along the top. The tags on the top edge are the session panel, Start and Scores.	В меню управлением служит весь экран: смахни для перемещения, коснись для выбора. B, X и Y расположены у правого края, бамперы и триггеры — сверху. Метки у верхнего края — панель сеанса, Start и Счёт.
 Added DLC support: the All Fronts Collection for Gears of War 2, and RAAM's Shadow, Horde Command Pack, Versus Booster, Fenix Rising and Forces of Nature for Gears of War 3.	Добавлена поддержка DLC: All Fronts Collection для Gears of War 2, а также RAAM's Shadow, Horde Command Pack, Versus Booster, Fenix Rising и Forces of Nature для Gears of War 3.
 Your DLC files are found on your storage by themselves and added in one press.	Файлы DLC сами находятся в твоём хранилище и добавляются одним нажатием.
 by {0}	от {0}
@@ -1394,3 +1406,87 @@ Found on this device. It installs by itself when the one before it is done.	На
 {0} is installing. Set this one up when it finishes.	Идёт установка {0}. Настрой эту игру, когда она закончится.
 {0} is installing. This one is next and starts by itself.	Идёт установка {0}. Эта игра следующая и начнёт устанавливаться сама.
 Next in line	Следующая в очереди
+Known problem on this graphics chip	Известная проблема на этом графическом чипе
+{0} can stop a few seconds after it starts on {1}. We have no fix yet. The device's own graphics driver, under Settings > Graphics driver, may help; that is not confirmed. If the game stops, please send the report.	{0} может закрыться через несколько секунд после запуска на {1}. Исправления пока нет. Может помочь собственный графический драйвер устройства в разделе «Настройки > Графический драйвер»; это не подтверждено. Если игра закроется, отправь, пожалуйста, отчёт.
+60 is not steady everywhere: heavy cutscenes and some areas can drop to about 40.	60 держится не везде: в тяжёлых заставках и некоторых местах может падать примерно до 40.
+Not tested in network play above 30.	Выше 30 игра по сети не проверялась.
+With anti-aliasing on, a 720p picture did not fit into the Xbox 360's 10 MB of fast video memory. Games drew it in slices.	Со сглаживанием картинка 720p не помещалась в 10 МБ быстрой видеопамяти Xbox 360. Игры рисовали её полосами.
+Most shaders for a new area are built while the level loads, before you walk in.	Большинство шейдеров новой локации готовится при загрузке уровня, ещё до того, как ты туда войдёшь.
+On many Snapdragon devices, Emergence Native draws through Nexus, our own tuned build of the open-source Turnip driver.	На многих устройствах со Snapdragon Emergence Native рисует через Nexus — нашу собственную настроенную сборку открытого драйвера Turnip.
+The original games ran at 30 frames per second. On strong devices you can choose 40 or 60 on each game's Details page.	В оригинале игры шли с частотой 30 кадров в секунду. На мощных устройствах можно выбрать 40 или 60 на странице «Подробнее» каждой игры.
+A busy scene can take more than 4,000 separate drawing commands, and the next frame needs them all again.	Насыщенной сцене может понадобиться больше 4000 отдельных команд рисования, а следующему кадру — все они заново.
+Gears of War 3 alone comes with more than 15,000 shader versions to prepare for your graphics chip.	Только в Gears of War 3 больше 15 000 вариантов шейдеров, которые нужно подготовить для твоего графического чипа.
+The first game's "Mad World" advert was directed by Joseph Kosinski, who later made Top Gun: Maverick.	Рекламный ролик "Mad World" к первой игре снял Джозеф Косински, позже поставивший Top Gun: Maverick.
+Gears of War began as Unreal Warfare, a larger game built around vehicles. Its enemies were called Geists before they became the Locust.	Gears of War начиналась как Unreal Warfare — более крупная игра, построенная вокруг техники. Враги назывались Geists, прежде чем стали Саранчой.
+The cover system was inspired by the 2003 game kill.switch, and the camera behind the shoulder by Resident Evil 4.	Система укрытий вдохновлена игрой kill.switch 2003 года, а камера из-за плеча — Resident Evil 4.
+The roadie run gets its name from the crouched run of stage crews at a concert.	Roadie run, бег пригнувшись, назван в честь техников сцены, которые так перебегают во время концерта.
+Epic showed Microsoft how Gears of War would look with only 256 MB of memory. The Xbox 360 shipped with 512 MB.	Epic показала Microsoft, как выглядела бы Gears of War всего с 256 МБ памяти. Xbox 360 вышла с 512 МБ.
+Kevin Riepl wrote the first game's music. Steve Jablonsky scored Gears of War 2, 3 and Judgment.	Музыку к первой игре написал Кевин Рипл, а к Gears of War 2, 3 и Judgment — Стив Яблонски.
+Horde began in Gears of War 2: up to five players against fifty waves.	Режим «Орда» появился в Gears of War 2: до пяти игроков против пятидесяти волн.
+John DiMaggio, the voice of Marcus Fenix, is also the voice of Bender in Futurama.	Джон Ди Маджо, голос Маркуса Феникса в оригинале, озвучивает и Бендера в «Футураме».
+Lester Speight, the voice of Cole, was already known as Terry Tate, the "Office Linebacker" of a series of adverts.	Лестер Спейт, голос Коула в оригинале, уже был известен как Терри Тейт, "Office Linebacker" из серии рекламных роликов.
+Michael Gough voices Anthony, Benjamin and Clayton Carmine.	Энтони, Бенджамина и Клейтона Кармайнов в оригинале озвучил Майкл Гоф.
+Karen Traviss, who wrote the story of Gears of War 3, also wrote five Gears novels.	Карен Трэвисс, автор сюжета Gears of War 3, написала и пять романов по Gears.
+About a year after Emergence Day, the COG turned the Hammer of Dawn on Sera's own cities to keep them from the Locust.	Примерно через год после Дня Появления КОП обратила Молот Зари против городов самой Серы, чтобы они не достались Саранче.
+Jacinto stood on a granite plateau the Locust struggled to tunnel through. That made it the COG's last stronghold.	Хасинто стоял на гранитном плато, которое Саранче было трудно прорыть. Поэтому он и стал последним оплотом КОП.
+Dom's wife Maria left home four years after Emergence Day and vanished. He spent ten years looking for her.	Мария, жена Дома, ушла из дома через четыре года после Дня Появления и пропала. Он искал её десять лет.
+Myrrah made RAAM Uzil, the Horde's highest general, and demoted Sraak to RAAM's old rank of Vold. RAAM had begun as a Maag, the lowest rank of all.	Мирра сделала РААМа Узилом, высшим генералом Орды, а Сраака понизила до прежнего звания РААМа — Вольда. Начинал РААМ маагом, в самом низшем звании.
+Major Helena Stroud, Anya's mother, was killed at Aspho Fields.	Майор Хелена Страуд, мать Ани, погибла на Аспо-Филдс.
+Sergeant Alex Brand joins Delta in the comics. She went to boot camp at eighteen and made sergeant within six months.	Сержант Алекс Брэнд присоединяется к «Дельте» в комиксах. В учебный лагерь она попала в восемнадцать и за полгода стала сержантом.
+Sofia Hendrik was a journalist before she joined the army. She was training for the Onyx Guard when the Locust attacked Halvo Bay.	До армии Софья Хендрик была журналисткой. Она готовилась вступить в Ониксовую гвардию, когда Саранча напала на Халво-Бей.
+A day on Sera lasts 26 hours. Years are counted from Emergence Day.	Сутки на Сере длятся 26 часов. Годы отсчитывают от Дня Появления.
+On Emergence Day the Locust attacked cities all over Sera. About a quarter of humanity was dead within 26 hours.	В День Появления Саранча напала на города по всей Сере. За 26 часов погибла примерно четверть человечества.
+The Stranded are survivors who refuse to live under the COG. Many never forgave it for the Hammer of Dawn strikes.	Изгои — выжившие, которые отказываются жить под властью КОП. Многие так и не простили ей удары Молота Зари.
+COG soldiers are called Gears: each one is a working part of the larger machine.	Солдат КОП называют Gears — «шестерёнками»: каждый из них — деталь большой машины.
+Press reload again as the marker crosses the bright zone for a faster reload and extra damage. Miss it, and the gun jams for a moment.	Нажми перезарядку ещё раз, когда метка проходит светлую зону: перезарядишься быстрее и нанесёшь больше урона. Промахнёшься — оружие на миг заклинит.
+A grenade thrown into an emergence hole closes it, and no more Locust can climb out.	Граната, брошенная в нору Саранчи, закрывает её, и больше никто оттуда не вылезет.
+The Hammer of Dawn fires from orbit. It works only outdoors, and only while its satellites are overhead.	Молот Зари бьёт с орбиты. Он работает только под открытым небом и только пока над головой его спутники.
+Thirty COG tags are hidden in this game. A red skull and cog painted on a wall means one is close by.	В этой игре спрятано тридцать жетонов КОП. Красный череп в шестерне, нарисованный на стене, значит, что жетон рядом.
+Berserkers are the females of the Locust. They are blind and hunt by sound and smell.	Берсерки — самки Саранчи. Они слепы и охотятся по звуку и запаху.
+At Ephyra, Marcus was sent to destroy a bridge and left to save his father instead. Colonel Hoffman's testimony helped send him to prison.	В Эфире Маркусу приказали уничтожить мост, но он ушёл спасать отца. Показания полковника Хоффмана помогли отправить его в тюрьму.
+Judgment is told as testimony: Kilo Squad is on trial for firing an experimental Lightmass Missile against orders.	Judgment рассказана как показания: отряд «Кило» судят за запуск экспериментальной ракеты Lightmass вопреки приказу.
+The Riftworm sank whole cities from below, Ilima among them. Delta stopped it from the inside, by cutting its hearts.	Червь Разлома обрушивал целые города снизу, среди них Илиму. Отряд «Дельта» остановил его изнутри, перерезав его сердца.
+RAAM chose Skorge as his successor. Skorge became Uzil while staying Ketor, leading both the Horde's army and its religion.	РААМ выбрал Скоржа своим преемником. Скорж стал Узилом, оставшись Кетором, и возглавил и армию Орды, и её религию.
+Adam Fenix's device on Azura destroyed Imulsion and the Lambent, and killed Adam, who was infected. The Locust were only sealed in crystal, and 25 years later they returned as the Swarm.	Устройство Адама Феникса на Азуре уничтожило Имульсию и Ламбентов и убило самого Адама, который был заражён. Саранчу лишь запечатало в кристалл, и через 25 лет она вернулась как Рой.
+Queen Myrrah looks entirely human. She first made contact with Adam Fenix about five years before Emergence Day.	Королева Мирра выглядит совсем как человек. Впервые она связалась с Адамом Фениксом примерно за пять лет до Дня Появления.
+The Locust left after Azura were sealed in crystal shells the COG could not destroy, so it buried them by the thousands.	Саранча, оставшаяся после Азуры, была запечатана в кристаллические оболочки, которые КОП не могла уничтожить, и её хоронили тысячами.
+Anya Stroud became First Minister of the rebuilt COG, and JD Fenix is her son with Marcus. She died when he was about seven.	Аня Страуд стала Первым министром возрождённой КОП, а Джей Ди Феникс — их с Маркусом сын. Она умерла, когда ему было около семи.
+Support for this graphics chip is new	Поддержка этого графического чипа появилась недавно
+The games can run on {0} now, but slower than on the Snapdragon chips they were built for. Start with Low graphics. Heavy scenes can fall below 30 frames per second, and there can be faults in the picture. If something goes wrong, tell us.	Игры теперь могут работать на {0}, но медленнее, чем на чипах Snapdragon, для которых они сделаны. Начни с низкого качества графики. В тяжёлых сценах может быть меньше 30 кадров в секунду, а в картинке возможны ошибки. Если что-то пойдёт не так, сообщи нам.
+The games need a graphics chip from the Adreno or Mali families. This device has {0}; there the picture may stay black, or the game may stop at start.	Играм нужен графический чип семейства Adreno или Mali. В этом устройстве {0}: картинка может остаться чёрной, или игра может остановиться при запуске.
+{0} could not start	Не удалось запустить {0}
+The graphics driver did not start. Choose another one under Settings > Graphics driver and try again. Your game files and saves are fine.	Графический драйвер не запустился. Выбери другой в разделе «Настройки > Графический драйвер» и попробуй снова. С файлами игры и сохранениями всё в порядке.
+With the graphics driver in use, {0} cannot do something the games need. Your game files and saves are fine.	С текущим графическим драйвером {0} не умеет чего-то, что нужно играм. С файлами игры и сохранениями всё в порядке.
+Missing: {0}	Не хватает: {0}
+Emergence Native is tested on the AYN Thor. Other Snapdragon devices with Adreno graphics should work, some at lower settings. Support for Mali graphics chips is new.	Emergence Native тестируется на AYN Thor. Другие устройства на Snapdragon с графикой Adreno тоже должны работать, некоторые — на более низких настройках. Поддержка графических чипов Mali появилась недавно.
+Our own graphics drivers take their names from the world of the games: Nexus, for Adreno 6xx and 7xx chips, and Hollow, for the Adreno 830.	Наши собственные графические драйверы названы в честь мира игр: Nexus для чипов Adreno 6xx и 7xx и Hollow для Adreno 830.
+Mali graphics chips are new to Emergence Native. On them the games draw through the graphics driver that came with your device.	Графические чипы Mali — новинка в Emergence Native. На них игры рисуют через графический драйвер, который был в устройстве с завода.
+Swipe up for controls	Проведите вверх, чтобы показать управление
+Hide controls	Скрыть управление
+Aim button	Кнопка прицела
+Beside Fire, or on the left over the stick, where a controller's left trigger is	Рядом с «Огнём» или слева над стиком, где у геймпада левый курок
+Interface size	Размер интерфейса
+How large the launcher's cards, menus and words are. Auto fits tablets and large screens by itself	Размер карточек, меню и текста лаунчера. «Авто» само подстраивается под планшеты и большие экраны
+Change volume and brightness without leaving the game: hold %s, then press one of the keys shown here.	Меняй громкость и яркость, не выходя из игры: удерживай %s и нажми одну из показанных здесь клавиш.
+Hold button	Кнопка удержания
+Brightness up	Прибавить яркость
+Brightness down	Убавить яркость
+Volume up	Прибавить громкость
+Volume down	Убавить громкость
+D-pad	Крестовина
+Button	Кнопка
+Hold %s in a game. Brightness: %s. Volume: %s	Удерживай %s в игре. Яркость: %s. Громкость: %s
+Choose your own buttons. Used from the next start of a game.	Выбери свои кнопки. Действует со следующего запуска игры.
+Keep it pressed, then use one of the four below. A short press on its own still goes to the game	Держи её нажатой и используй одну из четырёх ниже. Короткое нажатие по-прежнему передаётся игре
+Back paddles work when your device or controller sends them as buttons of their own. Some have a setting for that. A paddle set to copy another button, such as A, looks the same as that button here.	Задние лепестки работают, если устройство или геймпад передаёт их как отдельные кнопки. У некоторых для этого есть настройка. Лепесток, который повторяет другую кнопку, например A, здесь не отличить от неё.
+Back to standard	Вернуть стандартные
+Select, the right stick and the bumpers	Select, правый стик и бамперы
+Press the button you want	Нажми нужную кнопку
+A button or a back paddle.	Кнопка или задний лепесток.
+A button, a back paddle, the D-pad, a trigger or a stick push.	Кнопка, задний лепесток, крестовина, триггер или наклон стика.
+Home and Back can't be used. Press another button.	«Домой» и «Назад» использовать нельзя. Нажми другую кнопку.
+This one has to be a button or a back paddle.	Здесь нужна кнопка или задний лепесток.
+That is the hold button. Choose another hold button first.	Это кнопка удержания. Сначала выбери для удержания другую.
+%s was in use, so %s is now %s.	%s уже использовалась, поэтому «%s» теперь на %s.
+Left paddle	Левый лепесток
+Right paddle	Правый лепесток

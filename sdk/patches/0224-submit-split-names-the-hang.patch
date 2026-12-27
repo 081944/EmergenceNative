@@ -1,0 +1,255 @@
+Subject: EN_SUBMIT_SPLIT cuts heavy frames into small submissions and names the one that hangs
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series)
+Provenance: Original Emergence Native change, 2026-12-25. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: Judgment and Gears 3 lose the device on Adreno 722/725/730 within seconds of the first frame
+ with thousands of draws (players' reports; none of these chips here). 0206 only shows that one of
+ the last large submissions hung. EN_SUBMIT_SPLIT=<draws>[,<frames>[,<wait>[,<test>[,<inside>]]]],
+ off when unset, ends a submission once it holds <draws> draws, at a change of targets (with
+ <inside>=1 also inside a pass, at twice as many), by default finishes each on the GPU before the
+ next is recorded, logs how long each took in the first heavy frames ("EN split: ..."), and on a
+ loss lists the draws of the unfinished submission by shader pair, pass and target ("EN split lost:
+ ..."). <test>=1 prints that report once without a loss. Unset, the cost is a test of a static per
+ draw and per submission. Slower when on.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index e226c50..5d87f26 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -118,6 +118,7 @@ void EnRecordSubmission(u64 submission, bool swap, u32 waits, bool deferred_uplo
+   r.next = (r.next + 1) % EnSubmitRing::kSize;
+   r.count = std::min(r.count + 1, EnSubmitRing::kSize);
+ }
++void EnSplitLogLost(u64 last_completed);  // SDK 0224
+ void EnLogLastSubmissions(const char* where, u64 last_completed) {
+   EnSubmitRing& r = g_en_submits;
+   if (r.logged) {
+@@ -139,6 +140,152 @@ void EnLogLastSubmissions(const char* where, u64 last_completed) {
+                  (now_us - s.at_us) / 1000, s.draws, s.passes, s.copies, s.transfers, s.uploads,
+                  s.deferred_uploads ? " (with deferred uploads)" : "", s.textures_created, s.waits);
+   }
++  EnSplitLogLost(last_completed);
++}
++// SDK 0224, EN_SUBMIT_SPLIT=<draws>[,<frames>[,<wait>[,<test>[,<inside>]]]] (off): for the device loss on
++// Adreno 722/725/730, which comes within seconds of the first frame with thousands of draws. A
++// submission that holds <draws> draws ends at the next change of render targets; with <inside>=1
++// also inside a pass, once it holds twice as many (default 0: never). <frames>: for how many frames of at least <draws> draws (default 0:
++// always). <wait>=1 (default): each submission is finished on the GPU before the next is recorded,
++// so a loss names the one submission that hung; 0 only splits. The draws of the last two
++// submissions are kept by shader pair, pass and target, and logged if the device is lost; <test>=1
++// logs that report once, in the third heavy frame, without a loss. Off: one
++// test of a static per draw and per submission.
++struct EnSplitGroup {
++  u64 vs = 0, ps = 0;
++  u32 pass = 0, surface = 0, color = 0, depth = 0, prim = 0, draws = 0, max_vertices = 0;
++  u64 vertices = 0;
++};
++struct EnSplitSubmission {
++  u64 submission = 0, frame = 0;
++  u32 first_draw = 0, draws = 0;
++  bool swap = false;
++  std::chrono::steady_clock::time_point at;
++  std::vector<EnSplitGroup> groups;
++};
++struct EnSplit {
++  bool on = false, wait = true, test = false, inside = false;
++  u32 draws = 0, frames = 0;
++  u32 heavy_frames = 0;
++  u64 frame = UINT64_MAX;
++  u32 frame_draws = 0, frame_submissions = 0, pass = 0;
++  double frame_slowest_ms = 0;
++  bool awaiting = false;  // last is submitted and not yet seen finished
++  EnSplitSubmission open, last, before;
++  bool Active() const { return on && (!frames || heavy_frames < frames); }
++  void Frame(u64 current) {
++    if (frame == current) {
++      return;
++    }
++    if (frame_draws >= draws) {
++      ++heavy_frames;
++      if (heavy_frames <= 10 || heavy_frames % 300 == 0) {
++        REXGPU_INFO("EN split: heavy frame {} (frame {}): {} draws in {} submissions, slowest {:.1f} ms",
++                    heavy_frames, frame, frame_draws, frame_submissions, frame_slowest_ms);
++      }
++      if (frames && heavy_frames == frames) {
++        REXGPU_INFO("EN split: {} heavy frames done, no more splitting", frames);
++      }
++    }
++    frame = current;
++    frame_draws = frame_submissions = 0;
++    frame_slowest_ms = 0;
++  }
++  void Draw(const EnSplitGroup& g) {
++    ++open.draws;
++    ++frame_draws;
++    if (open.groups.empty() || open.groups.back().vs != g.vs || open.groups.back().ps != g.ps ||
++        open.groups.back().pass != g.pass || open.groups.back().surface != g.surface ||
++        open.groups.back().color != g.color || open.groups.back().depth != g.depth ||
++        open.groups.back().prim != g.prim) {
++      open.groups.push_back(g);
++      return;
++    }
++    EnSplitGroup& b = open.groups.back();
++    b.draws += g.draws;
++    b.vertices += g.vertices;
++    b.max_vertices = std::max(b.max_vertices, g.max_vertices);
++  }
++  void Submitted(u64 submission, bool swap) {
++    std::swap(before, last);
++    std::swap(last, open);
++    last.submission = submission;
++    last.frame = frame;
++    last.first_draw = frame_draws - std::min(frame_draws, last.draws);
++    last.swap = swap;
++    last.at = std::chrono::steady_clock::now();
++    open.groups.clear();
++    open.draws = 0;
++    ++frame_submissions;
++    awaiting = true;
++  }
++  void Finished() {
++    awaiting = false;
++    const double ms =
++        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - last.at).count();
++    frame_slowest_ms = std::max(frame_slowest_ms, ms);
++    if ((frame_draws >= draws && heavy_frames < 5) || ms >= 200.0) {
++      REXGPU_INFO("EN split: submission {} finished after {:.1f} ms: frame {} draws {}-{}{}",
++                  last.submission, ms, last.frame, last.first_draw, last.first_draw + last.draws,
++                  last.swap ? " (frame end)" : "");
++    }
++  }
++  static void LogLost(const EnSplitSubmission& s, u64 last_completed) {
++    if (!s.submission) {
++      return;
++    }
++    REXGPU_ERROR("EN split lost: submission {}{}: frame {} draws {}-{}, {} groups in order (pass, vs, ps, "
++                 "primitive, draws, vertices, largest draw, surface, colour, depth):",
++                 s.submission, s.submission <= last_completed ? " (had finished)" : " (NOT FINISHED)",
++                 s.frame, s.first_draw, s.first_draw + s.draws, s.groups.size());
++    if (s.submission <= last_completed) {
++      return;
++    }
++    u32 lines = 0;
++    for (const EnSplitGroup& g : s.groups) {
++      if (++lines > 200) {
++        REXGPU_ERROR("EN split lost: ... {} more groups", s.groups.size() - 200);
++        break;
++      }
++      REXGPU_ERROR("EN split lost: p{} {:016X} {:016X} t{} x{} v{} m{} {:08X} {:08X} {:08X}", g.pass, g.vs,
++                   g.ps, g.prim, g.draws, g.vertices, g.max_vertices, g.surface, g.color, g.depth);
++    }
++  }
++};
++EnSplit& EnSplits() {
++  static EnSplit split = [] {
++    EnSplit e;
++    if (const char* v = std::getenv("EN_SUBMIT_SPLIT")) {
++      char* end = nullptr;
++      e.draws = static_cast<u32>(std::strtoul(v, &end, 10));
++      if (end && *end == ',') {
++        e.frames = static_cast<u32>(std::strtoul(end + 1, &end, 10));
++      }
++      if (end && *end == ',') {
++        e.wait = std::strtoul(end + 1, &end, 10) != 0;
++      }
++      if (end && *end == ',') {
++        e.test = std::strtoul(end + 1, &end, 10) != 0;
++      }
++      if (end && *end == ',') {
++        e.inside = std::strtoul(end + 1, nullptr, 10) != 0;
++      }
++      e.on = e.draws != 0;
++      if (e.on) {
++        REXGPU_INFO("EN split: on, {} draws a submission, {} heavy frames (0 = all), wait {}, inside passes {}",
++                    e.draws, e.frames, e.wait ? 1 : 0, e.inside ? 1 : 0);
++      }
++    }
++    return e;
++  }();
++  return split;
++}
++void EnSplitLogLost(u64 last_completed) {
++  EnSplit& split = EnSplits();
++  if (split.on) {
++    EnSplit::LogLost(split.before, last_completed);
++    EnSplit::LogLost(split.last, last_completed);
++  }
+ }
+ // SDK 0117: draws the tile merge (0114) left out, for the "EN work 5 s" line.
+ std::atomic<u64> g_en_draws_left_out{0};
+@@ -4835,6 +4982,7 @@ void VulkanCommandProcessor::EndRenderPass() {
+   }
+   if (g_en_rp.on) ++g_en_rp.end[en_reason];  // GOW1 RPDIAG
+   CloseOcclusionQueryBeforePassEnd();
++  ++EnSplits().pass;  // SDK 0224
+   if (current_render_pass_ == VK_NULL_HANDLE) {
+     deferred_command_buffer_.CmdVkEndRendering();
+   } else {
+@@ -5443,6 +5591,38 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       EndSubmission(false);
+     }
+   }
++  // SDK 0224, EN_SUBMIT_SPLIT.
++  static const bool en_split_on = EnSplits().on;
++  if (en_split_on) {
++    EnSplit& split = EnSplits();
++    const auto await_last = [&] {
++      // Before the next frame is counted, so a frame's last submission is counted in its own.
++      if (split.Active() && split.wait && split.awaiting) {
++        CheckSubmissionFenceAndDeviceLoss(split.last.submission);
++        if (!device_lost_) {
++          split.Finished();
++        }
++      }
++    };
++    await_last();
++    split.Frame(frame_current_);
++    if (split.Active()) {
++      // Pipelines still being made do not hold the split back: EndSubmission waits for them, as it
++      // does at a frame's end. A scratch buffer or an open occlusion query does.
++      if (submission_open_ && split.open.draws >= split.draws &&
++          (!in_render_pass_ || en_targets_changed ||
++           (split.inside && split.open.draws >= split.draws * 2)) &&
++          !active_occlusion_query_.valid && !scratch_buffer_used_) {
++        EndSubmission(false);
++        if (split.test && split.heavy_frames >= 2) {
++          split.test = false;
++          EnLogLastSubmissions("TEST, nothing was lost", GetCompletedSubmission());
++          g_en_submits.logged = false;
++        }
++        await_last();
++      }
++    }
++  }
+ #if REXGPU_FINE_GRAINED_DRAW_SCOPES
+   REX_PROFILE_SCOPE("gpu");
+ #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+@@ -7470,6 +7650,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+   deferred_command_buffer_.EnDeclareDepthStencilWrite(
+       (normalized_depth_control.z_enable && normalized_depth_control.z_write_enable) ||
+       normalized_depth_control.stencil_enable);
++  if (en_split_on) {  // SDK 0224
++    EnSplitGroup g;
++    g.vs = vertex_shader->GetUcodeDataHash();
++    g.ps = pixel_shader ? pixel_shader->GetUcodeDataHash() : 0;
++    g.pass = EnSplits().pass;
++    g.surface = regs.values[std::to_underlying(xenos::Register::RB_SURFACE_INFO)];
++    g.color = regs.values[std::to_underlying(xenos::Register::RB_COLOR_INFO)];
++    g.depth = regs.values[std::to_underlying(xenos::Register::RB_DEPTH_INFO)];
++    g.prim = static_cast<u32>(prim_type);
++    g.draws = 1;
++    g.vertices = g.max_vertices = primitive_processing_result.host_draw_vertex_count;
++    EnSplits().Draw(g);
++  }
+   if (primitive_processing_result.index_buffer_type ==
+           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+       shader_32bit_index_dma) {
+@@ -9519,6 +9712,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     EnRecordSubmission(GetCurrentSubmission(), is_swap,
+                        static_cast<u32>(current_submission_wait_semaphores_.size()),
+                        deferred_uploads_pending_, submit_result != VK_SUCCESS);
++    if (EnSplits().on) {  // SDK 0224
++      EnSplits().Submitted(GetCurrentSubmission(), is_swap);
++    }
+     if (submit_result != VK_SUCCESS) {
+       REXGPU_ERROR("Failed to submit a Vulkan command buffer");
+       if (submit_result == VK_ERROR_DEVICE_LOST && !device_lost_) {

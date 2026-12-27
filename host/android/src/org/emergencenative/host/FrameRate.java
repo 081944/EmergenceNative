@@ -12,7 +12,9 @@ public final class FrameRate {
 
     public static int requested(String game, String value) {
         // Judgment follows the cap too (Thor, 2026-12-23: game clock right at 40 and 60; its chip could not hold either).
-        if (!"gow3".equals(game) && !"gow2".equals(game) && !"gowj".equals(game)) return 30;
+        // Gears of War too (Odin 3, 2026-12-25: turning, reload, fire rate and a cutscene keep their time at 40 and 60; its pack
+        // carries three corrections for effects that count frames). 60 drops in heavy cutscenes there.
+        if (!"gow3".equals(game) && !"gow2".equals(game) && !"gowj".equals(game) && !"gow1".equals(game)) return 30;
         return "40".equals(value) ? 40 : "60".equals(value) ? 60 : 30;
     }
 

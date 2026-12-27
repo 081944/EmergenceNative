@@ -35,7 +35,7 @@ public final class TouchArtAllocationTest {
             art.ring(c, 900, 420, 144, alpha * .8f);
             for (int i = 0; i < ICONS.length; i++) art.button(c, i, 100 + i * 30, 300, 40 + i, 11 + i, ICONS[i], PIP[i % PIP.length], alpha);
             art.tag(c, 400, 20, 60, 36, TouchArt.PANEL, alpha);
-            art.tag(c, 800, 20, 60, 36, TouchArt.PAUSE, alpha);
+            art.tag(c, 800, 20, 60, 36, TouchArt.START, alpha);
             art.tag(c, 870, 20, 60, 36, TouchArt.SCORES, alpha);
             // the arrows a swipe leaves in a menu, bare
             for (int k = 0; k < 4; k++) art.chevron(c, 500 + k * 40, 600 - n % 30, 48, k, alpha * (1 - (n % 13) / 13f));

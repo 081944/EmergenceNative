@@ -1,0 +1,94 @@
+Subject: EN_PREPARE: one interrupted compile is no reason to leave a pipeline out; the list is always written
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295, 0296)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: 0277 never tried a pipeline again that a run had begun and not finished. A run ended while it prepares
+ leaves up to one for each thread, none of them at fault. Now it takes two such runs. And 0295 wrote its list of
+ prepared pipelines only when the driver's cache had grown: with a cache that held them all already, every
+ start went through them again. Its saves now come once a minute at most: a walk of
+ three minutes wrote the whole file five times, 354 MB, sometimes for a few pipelines. Only with EN_PREPARE. Not run yet.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 36dd421..b3f0b4b 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1128,6 +1128,9 @@ void VulkanPipelineCache::SaveDriverPipelineCache() {
+     return;
+   }
+   if (size == driver_pipeline_cache_saved_size_) {
++    if (!prepared.empty()) {
++      EnWritePrepared(prepared, size);  // SDK 0297: the file had them already
++    }
+     return;  // nothing new since the file was read or written
+   }
+   // SDK 0278: room for what other threads add between the two calls.
+@@ -1419,9 +1422,9 @@ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescrip
+   const std::string base_path = rex::string::PathToUTF8(driver_pipeline_cache_path_);
+   state->running_path = base_path + ".preparing";
+   state->skip_path = base_path + ".skip";
+-  // What an earlier run began and did not finish is never tried again: the driver may have
+-  // crashed on it. (A game killed at that moment costs these one or two their preparation only.)
+-  std::unordered_set<u64> skip;
++  // What earlier runs began twice and did not finish is never tried again: the driver may have
++  // crashed on it. Once may as well be a game ended at that moment (SDK 0297).
++  std::unordered_map<u64, u32> unfinished_times;
+   const auto read_hashes = [](const std::string& path) {
+     std::vector<u64> hashes;
+     if (std::FILE* file = std::fopen(path.c_str(), "rb")) {
+@@ -1437,14 +1440,16 @@ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescrip
+   };
+   const std::vector<u64> unfinished = read_hashes(state->running_path);
+   for (u64 hash : read_hashes(state->skip_path)) {
+-    skip.insert(hash);
++    ++unfinished_times[hash];
+   }
+   if (!unfinished.empty()) {
+     if (std::FILE* file = std::fopen(state->skip_path.c_str(), "ab")) {
+       std::fwrite(unfinished.data(), sizeof(u64), unfinished.size(), file);
+       std::fclose(file);
+     }
+-    skip.insert(unfinished.begin(), unfinished.end());
++    for (u64 hash : unfinished) {
++      ++unfinished_times[hash];
++    }
+   }
+   state->running_file = std::fopen(state->running_path.c_str(), "wb");
+   if (!state->running_file) {
+@@ -1469,7 +1474,8 @@ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescrip
+     if (!seen.insert(hash).second || pipelines_.find(description) != pipelines_.end()) {
+       continue;
+     }
+-    if (skip.count(hash)) {
++    if (const auto times = unfinished_times.find(hash);
++        times != unfinished_times.end() && times->second >= 2) {
+       ++skipped;
+       continue;
+     }
+@@ -1520,7 +1526,7 @@ void VulkanPipelineCache::EnStartPrepare(const std::vector<PipelineStoredDescrip
+   state->cache_bytes_max = size_t(max_mb ? std::max(std::atoi(max_mb), 0) : 200) << 20;
+   REXGPU_INFO(
+       "EN prepare: {} stored pipelines wait for their shaders, {} ready from before, {} left out, {} "
+-      "never tried again ({} new), {} render passes, {} threads, up to {} MB",
++      "never tried again ({} unfinished last time), {} render passes, {} threads, up to {} MB",
+       state->list.size(), kept, left_out, skipped, unfinished.size(), state->render_passes.size(),
+       en_prepare_threads_, state->cache_bytes_max >> 20);
+   en_prepare_ = std::move(state);
+@@ -1576,6 +1582,8 @@ void VulkanPipelineCache::EnPrepareThread() {
+   constexpr double kDrawsInPlay = 20000.0;  // per second; menus stay below
+   constexpr u64 kSaveEvery = 1024;
+   u64 unsaved = 0;
++  // SDK 0297: once a minute at most. A save writes the whole file, and in play a few shaders at a time arrive.
++  auto next_save = std::chrono::steady_clock::now();
+   bool in_play = false;
+   auto last_look = std::chrono::steady_clock::now();
+   const auto look = [&] {
+@@ -1630,7 +1638,9 @@ void VulkanPipelineCache::EnPrepareThread() {
+       }
+     }
+     look();
+-    if (unsaved && (waiting.empty() || full || unsaved >= kSaveEvery)) {
++    if (unsaved && (waiting.empty() || full || unsaved >= kSaveEvery) &&
++        std::chrono::steady_clock::now() >= next_save) {
++      next_save = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+       unsaved = 0;
+       EnRequestCacheSave(false, true);
+     }

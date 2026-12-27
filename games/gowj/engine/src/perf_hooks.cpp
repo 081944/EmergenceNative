@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -46,6 +47,8 @@ REX_EXTERN(__imp__sub_82BDCC40);
 REX_EXTERN(__imp__sub_82BE36C0);
 REX_EXTERN(__imp__sub_82BE44F0);
 REX_EXTERN(__imp__sub_82993380);
+REX_EXTERN(__imp__sub_82689220);
+REX_EXTERN(__imp__sub_823F17E0);
 
 namespace {
 
@@ -213,9 +216,34 @@ REX_HOOK_RAW(sub_82BDCC40) {
 }
 
 // One step of that wait.
+// EN_PACE_ALL_WAITS=1: the step is called from five more loops of the library (waits for a stretch of the
+// command ring, for a resource, for idle), and those spun on a full core. On the Mali tablet one of them
+// was half of Gears 2's busiest thread, and the heat costs every core its speed. Each loop notes the
+// time it began at +20 of the record it hands to the step, so a new record or time is a new wait:
+// many short waits in a row are not taken for a long one (see PaceWait).
+bool PaceAllWaits() {
+  static const bool on = [] {
+    const char* value = std::getenv("EN_PACE_ALL_WAITS");
+    return value && value[0] == '1';
+  }();
+  return on;
+}
 REX_HOOK_RAW(sub_82BE36C0) {
   if (t_in_gpu_wait && WaitHooksEnabled()) {
     PaceWait(Clock::now() - t_gpu_wait_start);
+  } else if (PaceAllWaits() && WaitHooksEnabled()) {
+    thread_local uint32_t record = 0, began = 0;
+    thread_local std::chrono::steady_clock::time_point start{};
+    const uint32_t this_record = ctx.r3.u32;
+    uint32_t this_began;  // compared only, so its byte order does not matter
+    std::memcpy(&this_began, base + this_record + 20, sizeof(this_began));
+    const auto now = std::chrono::steady_clock::now();
+    if (this_record != record || this_began != began) {
+      record = this_record;
+      began = this_began;
+      start = now;
+    }
+    PaceWait(now - start);
   }
   __imp__sub_82BE36C0(ctx, base);
 }
@@ -330,6 +358,78 @@ uint32_t GuestU32(const uint8_t* base, uint32_t address) {
 void PutGuestU32(uint8_t* base, uint32_t address, uint32_t value) {
   value = __builtin_bswap32(value);
   std::memcpy(base + address, &value, sizeof(value));
+}
+
+// ---- Lights that show through walls (2026-12-25, from Gears 3's 7d71de5) --------------------
+// A light's glare is scaled by how much of the light is in view (sub_823F17E0 below). "Never hide" and
+// "no result yet: visible" are wrong for these: an object the game believes visible is tested again
+// only now and then, and in every frame without a test the game sets its share of the view to the
+// largest value there is, so a light behind a wall glows whatever count it was answered with. A light
+// therefore gets its own last real result, zero included; the game then tests it again every frame.
+// This does not depend on whether other objects are being hidden (kPrimsAuto).
+// EN_GOWJ_OCCLUSION_LIGHTS=0 turns this off.
+struct LightState {
+  Clock::time_point drawn{};      // last time the game asked for its brightness
+  Clock::time_point result_at{};  // when `samples` was last answered from
+  uint32_t samples = 0;
+  uint64_t tag = 0;
+};
+std::mutex g_lights_mutex;
+std::unordered_map<uint64_t, LightState> g_lights;  // by view state and primitive
+std::atomic<size_t> g_lights_known{0};
+
+bool LightRuleEnabled() {
+  static const bool on = [] {
+    const char* v = std::getenv("EN_GOWJ_OCCLUSION_LIGHTS");
+    const bool enabled = !(v && v[0] == '0');
+    std::fprintf(stderr, "gowj light rule: %s\n", enabled ? "on" : "off");
+    std::fflush(stderr);
+    return enabled;
+  }();
+  return on && OcclusionMode() == kOcclusionByObject;
+}
+
+uint64_t LightKey(uint32_t view_state, uint32_t primitive) {
+  return (static_cast<uint64_t>(view_state) << 32) | primitive;
+}
+
+// The count to answer a read with if the primitive is such a light; false if it is not one (or has
+// not been drawn for a while: the address may be another object's by now, and a light that is drawn
+// again is recognised again).
+bool LightAnswer(uint64_t key, uint64_t tag, uint32_t* samples, bool* known) {
+  if (!g_lights_known.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  std::lock_guard lock(g_lights_mutex);
+  auto it = g_lights.find(key);
+  if (it == g_lights.end()) {
+    return false;
+  }
+  LightState& light = it->second;
+  const auto now = Clock::now();
+  if (now - light.drawn > std::chrono::seconds(10)) {
+    g_lights.erase(it);
+    g_lights_known.store(g_lights.size(), std::memory_order_relaxed);
+    return false;
+  }
+  light.tag = tag;
+  *known = rex::perf::OcclusionQueryLookup(tag, samples);
+  if (*known) {
+    light.samples = *samples;
+    light.result_at = now;
+  } else {
+    // The history table moved (its entries are what results are kept by): for a moment, what the light had.
+    *samples = now - light.result_at < std::chrono::milliseconds(250) ? light.samples : 0;
+  }
+  if (!*samples) {
+    static bool said = false;  // under the lock
+    if (!said) {
+      said = true;
+      std::fprintf(stderr, "gowj light rule: first hidden light kept dark (%zu lights known)\n", g_lights.size());
+      std::fflush(stderr);
+    }
+  }
+  return true;
 }
 
 }  // namespace
@@ -479,9 +579,19 @@ REX_HOOK_RAW(sub_82993380) {
                        : table_mode == kTableVisible;
   uint32_t samples = 0;
   int how = own ? 0 : 1;
-  bool known;
+  bool known = false;
+  bool is_light = false;
+  if (primitive_caller && LightRuleEnabled()) {
+    // The view state and the primitive as sub_827EDAA0 and sub_82687CB0 look the history up by.
+    const bool first = static_cast<uint32_t>(ctx.lr) == 0x827EDC48;
+    const uint64_t key = first ? LightKey(ctx.r23.u32, GuestU32(base, ctx.r29.u32 + 8))
+                               : LightKey(ctx.r26.u32, GuestU32(base, ctx.r27.u32));
+    is_light = LightAnswer(key, tag, &samples, &known);
+  }
 #ifdef REX_PERF_OCCLUSION_TIMELY
-  if (prims_mode == kPrimsAuto && primitive_caller) {
+  if (is_light) {
+    // Answered above.
+  } else if (prims_mode == kPrimsAuto && primitive_caller) {
     // The careful rules for when auto does hide, on the primitive readers only. The table reader
     // (0x827DDE84, shadows) keeps plain by-object answers: its queries are nearly always "hidden" and
     // rarely re-asked, so under the age rule they aged into "visible" and thousands of hidden shadows
@@ -519,9 +629,13 @@ REX_HOOK_RAW(sub_82993380) {
     known = rex::perf::OcclusionQueryLookup(tag, &samples);
   }
 #else
-  known = rex::perf::OcclusionQueryLookup(tag, &samples);
+  if (!is_light) {
+    known = rex::perf::OcclusionQueryLookup(tag, &samples);
+  }
 #endif
-  if (!known) {
+  if (is_light) {
+    how = known ? how : 2;
+  } else if (!known) {
     // Not known yet: visible. For the primitive readers one sample, never a made-up large count:
     // flares and coronas take their brightness from the count (Gears 3's rule, SHADER_PLAN.md), and
     // 1000 lit them at full strength behind walls (owner, 2026-12-07, mission 1 on the Thor: "the light
@@ -535,7 +649,7 @@ REX_HOOK_RAW(sub_82993380) {
     samples = primitive_caller ? unknown_samples : 1000;
     how = 2;
   }
-  if (never_hide && samples == 0) {
+  if (never_hide && samples == 0 && !is_light) {
     samples = 1;
   }
   rex::perf::OcclusionTagCountRead(how);
@@ -545,6 +659,47 @@ REX_HOOK_RAW(sub_82993380) {
   PutGuestU32(base, out, samples);
   ctx.r3.u64 = 1;
 }
+
+// The brightness of a light's glare: its share of the view from the primitive's history (+16), as
+// scaled and faded by the game. r4 is the primitive, [r5 + 4] the view state (its history table at
+// +988). Being asked for here is what makes a primitive a light for the reads above. While its last
+// real result is zero the share is zero, not the largest value the game assumes in frames without a
+// test (it was still read as an ordinary object the first time).
+REX_HOOK_RAW(sub_823F17E0) {
+  const uint32_t primitive = ctx.r4.u32;
+  const uint32_t view_state = ctx.r5.u32 ? GuestU32(base, ctx.r5.u32 + 4) : 0;
+  if (primitive && view_state && LightRuleEnabled()) {
+    PPCContext call = ctx;
+    call.r3.u64 = view_state + 988;
+    call.r4.u64 = primitive;
+    __imp__sub_82689220(call, base);
+    if (const uint32_t history = call.r3.u32) {
+      uint64_t tag = 0;
+      {
+        std::lock_guard lock(g_lights_mutex);
+        if (g_lights.size() > 4096) {
+          g_lights.clear();
+        }
+        LightState& light = g_lights[LightKey(view_state, primitive)];
+        light.drawn = Clock::now();
+        tag = light.tag;
+        g_lights_known.store(g_lights.size(), std::memory_order_relaxed);
+      }
+      // Not read as a light yet: either reader may have asked, by the history entry's address.
+      uint32_t samples = 0;
+      const uint64_t slot = history + 4;
+      const uint64_t first = (0x827EDC48ull << 32) | slot, second = (0x82687D84ull << 32) | slot;
+      const bool known = tag ? rex::perf::OcclusionQueryLookup(tag, &samples)
+                             : rex::perf::OcclusionQueryLookup(first, &samples) ||
+                                   rex::perf::OcclusionQueryLookup(second, &samples);
+      if (known && samples == 0) {
+        PutGuestU32(base, history + 16, 0);
+      }
+    }
+  }
+  __imp__sub_823F17E0(ctx, base);
+}
+
 // ---- Shader creation log (diagnosis, 2026-12-01, for docs/SHADER_PLAN.md M4) ---------------
 // UE3's shader constructors (vertex sub_82995B10, pixel sub_82995CF8; matched instruction for
 // instruction to Gears 3 TU6's 82974FD8 / 829751C0) take the shader's blob in r4: +4 header size,
@@ -1076,10 +1231,24 @@ void BlurLog(const char* what, uint32_t value) {
     std::fflush(stderr);
   }
 }
+
+// The blur pass reads a texture that the scene's buffers (0x835690D0) keep at +1724. The game makes it
+// (sub_827F3100) only if the render thread's copy of the setting (settings object + 1044) is on when the
+// buffers are built, but picks the blur pass (sub_82441E58) by the setting itself, which BlurTick writes.
+// Blur on without the texture reads guest address 8, as on the Thor on 2026-12-03 (see BlurTick). BlurLoad1
+// makes the texture likely; this keeps blur off while it is missing. EN_GOWJ_MOTION_BLUR_GUARD=0 leaves it out.
+constexpr uint32_t kBlurTexture = 0x835690D0 + 1724;
+
+bool BlurMayRun(const uint8_t* base) {
+  static const bool guard = [] {
+    const char* v = std::getenv("EN_GOWJ_MOTION_BLUR_GUARD");
+    return !(v && v[0] == '0');
+  }();
+  return !guard || GuestU32(base, kBlurTexture) != 0;
+}
 }  // namespace
 
-void BlurTick(uint8_t* base) {
-  const uint32_t settings = g_settings.load(std::memory_order_relaxed);
+void BlurTick(uint8_t* base) {  const uint32_t settings = g_settings.load(std::memory_order_relaxed);
   if (!settings || BlurMode() == 0) {
     return;
   }
@@ -1095,13 +1264,58 @@ void BlurTick(uint8_t* base) {
   // before the launcher dropped MotionBlur=False) crashed the Thor at the first cinematic (SIGSEGV at guest
   // address 8, set 202612032346, 2026-12-03), most likely blur resources never created. Those installs get
   // no cutscene blur until a new Set up.
-  const uint32_t want = (BlurMode() == 2 || !cinematic) ? 0 : BlurMode() == 3 ? 1 : g_blur_game_value;
+  const uint32_t want = (BlurMode() == 2 || !cinematic || !BlurMayRun(base)) ? 0 : BlurMode() == 3 ? 1 : g_blur_game_value;
   if (now != want) {
     PutGuestU32(base, field, want);
     BlurLog(cinematic ? "-> cutscene" : "-> play", want);
   }
   g_blur_written = want;
 }
+
+REX_EXTERN(__imp__sub_82441E58);
+
+// The game picks the pass with or without blur. BlurTick alone is not enough: when the game loads or swaps its
+// settings (split screen), the setting is the game's own until the next GPU wait. It is put back afterwards,
+// so that BlurTick does not take the zero for the game's value.
+REX_HOOK_RAW(sub_82441E58) {
+  constexpr uint32_t kField = 0x8355C8B0 + 56;
+  const uint32_t setting = GuestU32(base, kField);
+  const bool stop = setting != 0 && !BlurMayRun(base);
+  if (stop) {
+    PutGuestU32(base, kField, 0);
+    BlurLog("kept off, texture missing", setting);
+  }
+  __imp__sub_82441E58(ctx, base);
+  if (stop) {
+    PutGuestU32(base, kField, setting);
+  }
+}
+
+#ifndef __ANDROID__
+// Test switch, compiled out of the Android library: EN_GOWJ_MOTION_BLUR_TEST=no-texture builds the scene's
+// buffers with the copy of the setting off, so the game skips the blur texture and nothing else changes.
+REX_EXTERN(__imp__sub_827F3100);
+REX_HOOK_RAW(sub_827F3100) {
+  static const bool no_texture = [] {
+    const char* v = std::getenv("EN_GOWJ_MOTION_BLUR_TEST");
+    return v && std::strcmp(v, "no-texture") == 0;
+  }();
+  constexpr uint32_t kCopy = 0x8355C8B0 + 1044;
+  const uint32_t self = ctx.r3.u32;
+  const uint32_t copy = GuestU32(base, kCopy);
+  const bool skip = no_texture && self == kBlurTexture - 1724;
+  if (skip) {
+    PutGuestU32(base, kCopy, 0);
+  }
+  __imp__sub_827F3100(ctx, base);
+  if (skip) {
+    PutGuestU32(base, kCopy, copy);
+  }
+  BlurLog("buffers built, object", self);
+  BlurLog("buffers built, setting copy", copy);
+  BlurLog("buffers built, texture", GuestU32(base, kBlurTexture));
+}
+#endif
 
 REX_HOOK_RAW(sub_8242AE08) {
   g_settings.store(ctx.r3.u32 + 4, std::memory_order_relaxed);

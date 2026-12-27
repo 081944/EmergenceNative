@@ -79,6 +79,8 @@ def parse_chapters(words):
 
 class Device:
     def __init__(self):
+        import device_guard
+        device_guard.retired("sweep.Device", "it leaves en_args.txt on the device for the whole run; it starts, ends or sleeps the device without checking whose game is running")
         self.serial = a.pick_device()
 
     def sh(self, command, timeout=60):
@@ -365,6 +367,8 @@ def run_chapter(dev, chapter, seconds, save, out, profile=False, extra="", tag="
 
 
 def main():
+    import device_guard
+    device_guard.retired("sweep.py", "it leaves en_args.txt on the device for the whole run; it replaces or deletes the save folder; it starts, ends or sleeps the device without checking whose game is running")
     ap = argparse.ArgumentParser()
     ap.add_argument("chapters", nargs="+")
     ap.add_argument("--seconds", type=int, default=180)

@@ -1,0 +1,24 @@
+Subject: the list of shading rates in the log ends at 1x1
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0310)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: on ARM r44p1 the call leaves the count at the 16 entries it was given and fills those behind its own seven with
+ foreign bytes, so the line of 0310 printed nonsense sizes. 1x1 is the last entry by the specification. Log text only;
+ written only with EN_SHADING_RATE. The start that died in the same second (Gears of War 1) is not this: Android's own
+ window drawing had failed 0.1 s earlier.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index 32050b5..d164939 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -1102,6 +1102,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+           en_line += " " + std::to_string(en_rates[i].fragmentSize.width) + "x" +
+                      std::to_string(en_rates[i].fragmentSize.height) + " (sample counts mask " +
+                      std::to_string(u32(en_rates[i].sampleCounts)) + ")";
++          // SDK 0311: 1x1 ends the list. ARM's r44p1 leaves the count at the room it was given and fills the rest with
++          // whatever lies behind its own table.
++          if (en_rates[i].fragmentSize.width <= 1 && en_rates[i].fragmentSize.height <= 1) {
++            break;
++          }
+         }
+       }
+       REXGPU_INFO("EN shading rate: the device offers{}", en_line.empty() ? " nothing" : en_line);

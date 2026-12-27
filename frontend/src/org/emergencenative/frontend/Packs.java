@@ -181,7 +181,7 @@ final class Packs {
             pinned = hosts;
         } catch (IOException | java.security.GeneralSecurityException e) {
             // Without its certificate the host can't be trusted: the check fails and says so, nothing else happens.
-            Journal.note("pack host certificate unavailable", String.valueOf(e));
+            Journal.note("pack host certificate unavailable", e.getClass().getSimpleName());
         }
         builtInAll = urls;
         return builtIn = urls.isEmpty() ? "" : urls.get(0);
@@ -346,7 +346,7 @@ final class Packs {
                 // Nothing on the pack host yet (before the first release) is not a connection problem.
                 unpublished = String.valueOf(e.getMessage()).contains("nothing has been published");
                 problem = unpublished ? T.t("No game code has been published yet.") : T.t("No connection. Updates are checked again later.");
-                Journal.note("update check failed", String.valueOf(e));
+                Journal.note("update check failed", e.getClass().getSimpleName());
             }
             ArrayList<Runnable> done;
             synchronized (CHECK_WAITERS) { done = new ArrayList<>(CHECK_WAITERS); CHECK_WAITERS.clear(); checking = false; }
@@ -429,7 +429,7 @@ final class Packs {
                 one(app, want, progress);
             } catch (IOException | JSONException | RuntimeException e) {
                 err = e instanceof Stale ? "stale" : e.getMessage() == null ? T.t("the update could not be finished") : e.getMessage();
-                Journal.note("pack failed", want.key() + " " + want.build + ": " + err);
+                Journal.note("pack failed", want.key() + " " + want.build + ": " + e.getClass().getSimpleName());
             }
             final String result = err;
             MAIN.post(() -> { installing--; if (installing == 0 && result == null) UiFeedback.done(app); done.accept(result); });

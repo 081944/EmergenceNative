@@ -14,6 +14,8 @@ public final class TouchConfig {
     public int lookStyle = TouchInput.LOOK_STICK;
     /** aimHold: Aim only while held (off: a tap turns it on, the next one off). runDouble: a second tap keeps the run going. */
     public boolean leftHanded, aimHold, runDouble, fade = true, vibrate = true;
+    /** Aim sits on the stick's side, up where a pad's left trigger is, not beside Fire. */
+    public boolean aimLeft;
     public static final String PREFIX = "en.touch.";
     public static boolean screen(Context c) {
         return c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
@@ -61,19 +63,21 @@ public final class TouchConfig {
         v.sensitivity = p.getInt("sensitivity", 100); v.leftHanded = p.getBoolean("left", false);
         v.aimHold = p.getBoolean("aim_hold", false); v.runDouble = p.getBoolean("run_double", false);
         v.fade = p.getBoolean("fade", true); v.vibrate = p.getBoolean("vibrate", true); v.lookStyle = p.getInt("look_style", 0);
+        v.aimLeft = p.getBoolean("aim_left", false);
         v.clamp(); return v;
     }
     public void save(Context c) {
         preferences(c).edit().putInt("mode", mode).putInt("opacity", opacity).putInt("size", size)
                 .putInt("sensitivity", sensitivity).putBoolean("left", leftHanded).putBoolean("aim_hold", aimHold)
                 .putBoolean("run_double", runDouble).putBoolean("fade", fade).putBoolean("vibrate", vibrate)
-                .putInt("look_style", lookStyle).apply();
+                .putInt("look_style", lookStyle).putBoolean("aim_left", aimLeft).apply();
     }
     public void write(Intent in) {
         in.putExtra(PREFIX + "mode", mode).putExtra(PREFIX + "opacity", opacity).putExtra(PREFIX + "size", size)
                 .putExtra(PREFIX + "sensitivity", sensitivity).putExtra(PREFIX + "left", leftHanded)
                 .putExtra(PREFIX + "aim_hold", aimHold).putExtra(PREFIX + "run_double", runDouble)
-                .putExtra(PREFIX + "fade", fade).putExtra(PREFIX + "vibrate", vibrate).putExtra(PREFIX + "look_style", lookStyle);
+                .putExtra(PREFIX + "fade", fade).putExtra(PREFIX + "vibrate", vibrate).putExtra(PREFIX + "look_style", lookStyle)
+                .putExtra(PREFIX + "aim_left", aimLeft);
     }
     public static TouchConfig read(Intent in) {
         TouchConfig v = new TouchConfig();
@@ -84,6 +88,7 @@ public final class TouchConfig {
             v.aimHold = in.getBooleanExtra(PREFIX + "aim_hold", false); v.runDouble = in.getBooleanExtra(PREFIX + "run_double", false);
             v.fade = in.getBooleanExtra(PREFIX + "fade", true); v.vibrate = in.getBooleanExtra(PREFIX + "vibrate", true);
             v.lookStyle = in.getIntExtra(PREFIX + "look_style", 0);
+            v.aimLeft = in.getBooleanExtra(PREFIX + "aim_left", false);
         }
         v.clamp(); return v;
     }

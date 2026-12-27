@@ -16,7 +16,7 @@
 
 > **About the screenshots.** In the app, every game shows its real artwork: the box art and backdrop from your own game files, and key art from [IGDB](https://www.igdb.com/) if online artwork is on. That artwork belongs to its owners, so these screenshots were taken in a mode that hides it and shows the launcher's own art instead. The README contains no game footage for the same reason.
 
-**Public test release, not 1.0 yet.** On the AYN Thor, all four games usually reach the Xbox 360’s original 30 fps cap; heavy scenes can dip into the mid-20s, and some chapters still have visual faults. *Gears of War 2*, *3* and *Judgment* can now be set to 40 or 60. We test on two handhelds of our own, the Thor and the Odin 3 Portal, and players’ reports cover the rest. Every report helps identify the exact map, shader or device that needs attention. See [Help us test](#help-us-test).
+**Public test release, not 1.0 yet.** On the AYN Thor, all four games usually reach the Xbox 360’s original 30 fps cap; heavy scenes can dip into the mid-20s, and some chapters still have visual faults. All four can be set to 40 or 60. We test on two handhelds of our own, the Thor and the Odin 3 Portal, and players’ reports cover the rest. Every report helps identify the exact map, shader or device that needs attention. See [Help us test](#help-us-test).
 
 ## Quick start
 
@@ -40,7 +40,14 @@ Leaving **Help improve the ports** on in **Settings → Player** also helps (ano
 
 ## What's new in 0.7
 
-The biggest update yet. Installed launchers update themselves. Full notes, with every fix, are on the **[0.7.0 release page](../../releases/tag/v0.7.0)**; 0.7.1 is a small fix on top.
+**New in 0.7.5** ([full notes](../../releases/tag/v0.7.5)):
+
+- **Mali graphics chips: early, ongoing support.** All four games start and play through the device's own graphics driver. Tested on one device so far, a Galaxy Tab S10+ (Mali-G720). [What to expect.](#mali-graphics-chips)
+- **40 and 60 fps for the first *Gears of War*.** All four games now offer both.
+- **A new achievement card**, **quick keys you choose yourself**, and an **Interface size** setting that fits tablets by itself.
+- ***Judgment*'s lights no longer shine through walls**, and *Gears of War 3* fills Horde with different characters.
+
+**New in 0.7.0.** The biggest update yet. Installed launchers update themselves. Full notes, with every fix, are on the **[0.7.0 release page](../../releases/tag/v0.7.0)**.
 
 - **Touch controls.** Play with no controller: a stick under each thumb, cog buttons out of the middle of the picture, swipe and tap in menus, and nothing on screen in cutscenes. [More below.](#touch-controls)
 - **Horde bot teammates, only in Emergence Native.** *Gears of War 2* and *3* fill your Horde squad to five with the games' own bots. One switch per game.
@@ -60,13 +67,13 @@ The biggest update yet. Installed launchers update themselves. Full notes, with 
 | 🎮 **Four games, one app** | *Gears of War*, *2*, *3* and *Judgment*: the campaigns, local Versus against bots, and Horde. Install only the ones you want. |
 | 🤝 **Horde with a squad** | *Gears of War 2* and *3* can fill your Horde team with bots. Only in Emergence Native. |
 | 🗺️ **Your DLC** | The All Fronts Collection for *Gears 2*, and all five *Gears 3* packs including *RAAM’s Shadow*, found on your storage and added in one press. |
-| ⏱️ **30, 40 or 60 fps** | *Gears of War 2*, *3* and *Judgment* can run above the console's 30 on chips that can hold it. |
+| ⏱️ **30, 40 or 60 fps** | All four games can run above the console's 30 on chips that can hold it. |
 | ⚡ **Native ARM64 code** | Each game’s PowerPC code is translated ahead of time, not emulated while you play. |
 | 🔎 **Finds your files for you** | Disc images, extracted folders, title updates and DLC on the device or microSD card, even inside `.zip` and `.7z`. |
 | 🖥️ **One screen or two** | On a Thor the game fills the top screen; the lower one holds the menus and sleeps while you play. Phones and single-screen handhelds get the same launcher on one landscape screen ([see it](#playing-on-one-screen)). |
 | 💾 **Backups that look after themselves** | Saves, checkpoints, achievements, launcher settings and each game’s own options, copied a few seconds after they change. |
 | 🔄 **Updates inside the app** | Game code, engine and graphics driver update by themselves, each signed and each with a one-step rollback. |
-| 🏆 **Achievements** | A medal pops over the action, and the hub gathers all four campaigns. |
+| 🏆 **Achievements** | A card breaks out of the ground over the action, and the hub gathers all four campaigns. |
 | 🌐 **Eight languages** | English, Spanish, Brazilian Portuguese, French, Polish, Russian, Korean and Traditional Chinese. |
 
 ## The four campaigns
@@ -103,20 +110,33 @@ These are **before-and-after measurements from the same scenes in earlier and la
 
 ### 40 and 60 fps
 
-**Settings → Picture → Frame rate** offers 30, 40 and 60 for *Gears of War 2*, *3* and *Judgment*. The games keep their speed, cutscene length and reload timing at the new rates; we measured each. 40 asks the screen for its 120 Hz mode so every frame is shown for the same time, and the launcher warns when the device's own settings hold the screen at 60 Hz.
+**Frame rate**, on each game's Details page, offers 30, 40 and 60 for all four games. The games keep their speed, cutscene length and reload timing at the new rates; we measured each. 40 asks the screen for its 120 Hz mode so every frame is shown for the same time, and the launcher warns when the device's own settings hold the screen at 60 Hz.
 
 | Handheld | 40 | 60 |
 | --- | --- | --- |
 | **Odin 3 Portal** (Snapdragon 8 Elite, Adreno 830) | *Gears of War 3* holds 40 and stays cool | Experimental; runs hot |
 | **AYN Thor** (Snapdragon 8 Gen 2, Adreno 740) | *Gears of War 3* mostly holds it, with dips to the mid-30s; *Gears of War 2* and *Judgment* do not hold it in busy fights | Out of reach: *Gears of War 3* ran between 25 and 50 with short stalls |
 
-*Gears of War* stays at 30 for now.
+*Gears of War* joined in 0.7.5. On the Odin 3 it reaches 60 and drops to the low 40s in heavy scenes; we have not measured 40 on the Thor yet.
+
+### Mali graphics chips
+
+Support is early and ongoing. We have tested one device, a Galaxy Tab S10+ (Mali-G720), on Low graphics:
+
+| Game | What we saw |
+| --- | --- |
+| *Gears of War* | 30 fps standing, about 21 to 24 walking once the tablet is warm |
+| *Gears of War 2* | About 28 fps cool, 22 to 25 in a heavy scene once warm |
+| *Gears of War 3* | 30 fps on a four-minute walk, dips to the low 20s in heavier spots |
+| *Gears of War: Judgment* | 23 to 24 fps |
+
+Smaller and older Mali chips may be too slow to play; the launcher says what to expect before the first start. The first visit to a place can stutter. Snapdragon devices with Adreno graphics are still the best place to play.
 
 **Where you’ll still see rough edges.** The [campaign table](#the-four-campaigns) lists what each game still gets wrong. Fixes arrive through the launcher as they land, with no reinstall.
 
 ## Getting started
 
-You’ll need a **64-bit Android handheld or phone with a supported Snapdragon/Adreno chip**, Android 11 or later and about 8 GB of RAM. A built-in or paired controller is best; touch controls work without one. The app checks your GPU before copying anything. Each game takes about 8 GB. Other compatible Adreno devices can try lower **Quality** levels. Single-screen phones use landscape.
+You’ll need a **64-bit Android handheld, phone or tablet**, Android 11 or later and about 8 GB of RAM. A Snapdragon chip with Adreno graphics is best; [Mali support](#mali-graphics-chips) is early. A built-in or paired controller is best; touch controls work without one. The app checks your GPU before copying anything. Each game takes about 8 GB. Other compatible Adreno devices can try lower **Quality** levels. Single-screen phones use landscape.
 
 The first start walks you through setup. On a Thor, the steps play on the lower screen and the upper screen shows what each one is about.
 
@@ -158,7 +178,7 @@ The first-start walkthrough already uses both screens: the steps and the control
 
 Choose a game card on the lower display and its artwork fills the upper one. Open Settings, Storage or Achievements and the upper screen changes with you. Once you launch a campaign, the lower display dims to that game’s emblem. Tap it to wake it: you get **Achievements** and the session controls (back to the game, controller settings, **End session**). It sleeps again after a few seconds. On a single screen, **Guide** or **Back** brings the controls over the game.
 
-**Without letting go of the controller**, hold **Select** and move the right stick to change brightness, or hold **Select** and tap the bumpers for volume. Game rumble also works through the Thor’s own vibration motor. Switching apps or putting the device to sleep pauses the game. To finish for the day, reach a checkpoint and choose **End session**.
+**Without letting go of the controller**, hold **Select** and move the right stick to change brightness, or hold **Select** and tap the bumpers for volume. **Settings → In game → Quick keys** lets you choose other buttons, back paddles included. Game rumble also works through the Thor’s own vibration motor. Switching apps or putting the device to sleep pauses the game. To finish for the day, reach a checkpoint and choose **End session**.
 
 ## Playing on one screen
 
@@ -220,7 +240,7 @@ Emergence Native Backups/
 
 **New device, or a fresh install?** Point the launcher at the same folder. It spots the backup, says what is in it and when it was saved, and offers **Install backup**: your name, settings, achievements and options come straight back, and saves go into each game the next time it starts.
 
-Earn an achievement in the game and a medal appears over the action with its own sound. The **Achievements** hub brings the four campaigns together. Open a game’s medal wall and flip a card to see what you did and when you earned it. The achievement names, artwork and progress come from your copy of the game. The **Collectibles** tab keeps track of what you've found in each campaign.
+Earn an achievement in the game and a card breaks out of the ground over the action, with its own sound. The **Achievements** hub brings the four campaigns together. Open a game’s medal wall and flip a card to see what you did and when you earned it. The achievement names, artwork and progress come from your copy of the game. The **Collectibles** tab keeps track of what you've found in each campaign.
 
 ## Updates, music and controls
 
@@ -268,7 +288,7 @@ From your own copies. Locate and provide your own disc images or extracted game 
 <details>
 <summary><b>Does it work on my device?</b></summary>
 
-It is built and tested on the AYN Thor (Snapdragon 8 Gen 2, Adreno 740) and the AYN Odin 3 Portal (Snapdragon 8 Elite, Adreno 830). Other 64-bit Snapdragon devices with Adreno graphics, Android 11 or later and about 8 GB of RAM should work, some at lower settings; players already run the games on Adreno 735, 750 and 840. The launcher checks your GPU before copying anything, and **Quality: Auto** picks a level for it. A controller is best, and touch controls work without one.
+It is built and tested on the AYN Thor (Snapdragon 8 Gen 2, Adreno 740) and the AYN Odin 3 Portal (Snapdragon 8 Elite, Adreno 830). Other 64-bit Snapdragon devices with Adreno graphics, Android 11 or later and about 8 GB of RAM should work, some at lower settings; players already run the games on Adreno 735, 750 and 840. Mali graphics chips have [early support](#mali-graphics-chips) since 0.7.5; on Adreno 722, 725 and 730 *Gears of War 3* and *Judgment* are known to stop soon after starting, and the launcher warns you. The launcher checks your GPU before copying anything, and **Quality: Auto** picks a level for it. A controller is best, and touch controls work without one.
 </details>
 
 <details>
@@ -310,7 +330,7 @@ Use **Report a problem** from **Settings → Help**, a game’s **Details**, or 
 
 ## On the roadmap
 
-**Next priorities.** Smoother 40 fps on more chips, and *Gears of War* at 40. Tuning Hollow, our driver for Adreno 8xx. Touch controls that know the pause menu. Shorter first launches and faster installs, above all on microSD cards.
+**Next priorities.** More speed on Mali chips. Smoother 40 and 60 fps on more chips. Tuning Hollow, our driver for Adreno 8xx. Touch controls that know the pause menu. Shorter first launches and faster installs, above all on microSD cards.
 
 **Longer-term plans.** A quality upscale from 720p to 1080p on stronger chips and per-game button remapping. Same-Wi-Fi **Horde** is an experiment the team wants to try. Online multiplayer and save states are still research ideas.
 

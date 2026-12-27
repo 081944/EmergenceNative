@@ -82,7 +82,7 @@ final class Install {
         final long startedAt = SystemClock.elapsedRealtime();
         volatile Progress now = new Progress(Stage.INSPECT, 0, 0, 0, 0, null);
         volatile String error;
-        volatile boolean done, stopped;
+        volatile boolean done, stopped, needsUpdate;
         private volatile boolean cancel;
         private volatile long endedAt;
 
@@ -169,6 +169,12 @@ final class Install {
             final long[] mark = {SystemClock.elapsedRealtime(), -1};
             Object theirs = java.lang.reflect.Proxy.newProxyInstance(sinkType.getClassLoader(), new Class<?>[]{sinkType}, (proxy, m, args) -> {
                 if (m.getName().equals("cancelled")) return sink.cancelled();
+                if (m.getName().equals("note")) { Journal.note((String) args[0], (String) args[1]); return null; }
+                if (m.getName().equals("warn")) {
+                    Prefs.get(app).edit().putString(WARNING, Problems.of((String) args[0], (String) args[1], (String[]) args[2], game)).apply();
+                    tellWarning(app, 1500);
+                    return null;
+                }
                 if (m.getName().equals("report")) {
                     int s = Math.max(0, Math.min(stages.length - 1, (Integer) args[0]));
                     long now = SystemClock.elapsedRealtime();
@@ -210,21 +216,52 @@ final class Install {
         Thread t = new Thread(() -> {
             try {
                 w.run(app, g, source, j);
-                if (!preview) { Games.forgetSizes(app, g); fillAchievementLists(app); }
+                if (!preview) {
+                    // Publish this with done. The finish screen must not wait for a card read or an old status.
+                    java.io.File home = Games.home(app, g);
+                    j.needsUpdate = home != null && Games.waitsForUpdate(home);
+                    Games.forgetSizes(app, g);
+                    fillAchievementLists(app);
+                }
                 if (j.cancel) j.stopped = true; else j.done = true;
             } catch (Problem e) {
                 j.error = e.getMessage();
             } catch (Exception e) {
                 // The player gets a plain sentence; the cause goes where a developer or a crash report can find it.
                 android.util.Log.w("EmergenceNative", "install of " + g.id + " stopped", e);
-                Journal.note("install stopped", g.id + ": " + e);
+                Journal.note("install stopped", g.id + ": " + e.getClass().getSimpleName());
                 j.error =T.t("The install stopped unexpectedly. Your original files are unchanged.");
             }
             j.end();
+            if (!preview) new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                MainActivity a = MainActivity.live;
+                if (a != null && a.games != null) { a.games.filesChanged(g); a.refreshSoon(); }
+            });
         }, "install-" + g.id);
         t.setPriority(Thread.NORM_PRIORITY - 1);
         t.start();
         return j;
+    }
+
+    /** An install's warning the player has not seen yet: kept, so that closing the launcher first does not lose it. */
+    private static final String WARNING = "installWarning";
+
+    /**
+     * Shows the stored {@link #WARNING} once: when no install runs and the launcher is on screen with nothing else to
+     * answer (not over the walkthrough, a dialog or a game). Asked after an install that left one and at each start.
+     */
+    private static void tellWarning(Context app, long wait) {
+        if (!Prefs.get(app).contains(WARNING)) return;
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            String text = Prefs.get(app).getString(WARNING, null);
+            Job j = job;
+            MainActivity a = MainActivity.live;
+            if (text == null) return;
+            if (j != null && j.running() || a == null || a.isFinishing() || a.isDestroyed() || a.getWindow().getDecorView().getWindowVisibility() != android.view.View.VISIBLE
+                    || a.dialogOpen() || a.inTour() || MainActivity.hostedRunning(a)) { tellWarning(app, 1500); return; }
+            Prefs.get(app).edit().remove(WARNING).apply();
+            Screens.info(a, T.t("Installed, but some files differ"), text);
+        }, wait);
     }
 
     /** Pretend install with Gears 3-sized numbers, about 45 seconds. For Settings and design review only. */
@@ -302,7 +339,7 @@ final class Install {
                     int n = org.emergencenative.host.AchievementCatalog.write(xex, Saves.titleId(g), new java.io.File(root, "achievements"), 1);
                     if (n > 0) { filled++; Journal.note("achievements", g.id + ": " + n + " read from the game's files"); }
                 } catch (Exception | LinkageError e) {
-                    Journal.note("achievements", g.id + ": list not read: " + e);
+                    Journal.note("achievements", g.id + ": list not read: " + e.getClass().getSimpleName());
                 }
             }
             if (filled > 0) new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
@@ -326,6 +363,7 @@ final class Install {
     static void sweepLeftovers(Context c) {
         if (swept) return;
         swept = true;
+        tellWarning(c.getApplicationContext(), 8000);   // after the opening
         Job j = job;
         if (j != null && j.running()) return;
         final java.util.List<java.io.File> trash = new java.util.ArrayList<>();

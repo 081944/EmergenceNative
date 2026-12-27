@@ -69,7 +69,7 @@ final class AutoSetup {
         archiveFirst = base != null && new java.io.File(base, "debug-archive-first").exists();
         Journal.note("auto setup", "looking" + (archiveFirst ? " (archives first, testing)" : ""));
         main.removeCallbacksAndMessages(null);
-        main.post(() -> look(a));
+        main.post(() -> look(current(a)));
     }
 
     /**
@@ -212,6 +212,7 @@ final class AutoSetup {
 
     private static void look(MainActivity a) {
         if (!on || a.isFinishing()) return;
+        if (a.games.checking()) { main.postDelayed(() -> look(current(a)), 500); return; }
         Install.Job j = Install.job;
         boolean busy = preparing != null || (j != null && j.running());
         boolean waiting = false;
@@ -223,7 +224,9 @@ final class AutoSetup {
         if (!busy) {
             for (Games.Game g : Games.ALL) {
                 if (tried.contains(g.id)) continue;
-                if (a.games.status(g).state != Games.State.NEEDS_SETUP) continue;
+                Games.Status st = a.games.status(g);
+                if (st.state == Games.State.CHECKING) { waiting = true; continue; }
+                if (st.state != Games.State.NEEDS_SETUP) continue;
                 Finder.Found f = disc(g);
                 if (f == null) {
                     // Only a release that does not work yet was found: the installs card says so, nothing is started.
@@ -255,7 +258,7 @@ final class AutoSetup {
                 break;
             }
         }
-        if (busy || waiting || Finder.scanning()) main.postDelayed(() -> look(a), 3000);
+        if (busy || waiting || Finder.scanning()) main.postDelayed(() -> look(current(a)), 3000);
     }
 
     private static final HashSet<String> waitNoted = new HashSet<>();
@@ -278,12 +281,12 @@ final class AutoSetup {
      * The add-ons that ride along with a game's install: the player said yes in the walkthrough, and a copy was
      * found (or it is installed already). One whose install stopped this run is left out; the board says so.
      */
-    static List<Addons.Addon> riding(android.content.Context c, Games.Game g) {
+    static List<Addons.Addon> riding(android.content.Context c, Games.Game g, java.util.Set<String> installed) {
         java.util.ArrayList<Addons.Addon> out = new java.util.ArrayList<>();
         if (!Prefs.get(c).getBoolean(Prefs.RAAM_LOOK, false)) return out;
         for (Addons.Addon x : Addons.list(g)) {
             if (Addons.stopped(g, x.id) != null) continue;
-            if (Addons.installed(c, g, x.id) || !Finder.found(g, x.id).isEmpty()) out.add(x);
+            if (installed.contains(x.id) || !Finder.found(g, x.id).isEmpty()) out.add(x);
         }
         return out;
     }
@@ -312,7 +315,7 @@ final class AutoSetup {
                 if (Addons.installed(a, g, f.addon)) { addonTried.add(k); continue; }
                 for (Addons.Addon x : Addons.list(g)) if (x.id.equals(f.addon)) {
                     addonTried.add(k);
-                    Journal.note("auto setup", "installing " + g.id + " add-on " + x.id + " from " + f.where);
+                Journal.note("auto setup", "installing " + g.id + " add-on " + x.id);
                     Addons.start(a, g, x, f.uri());
                     a.refreshSoon();
                     return true;
@@ -343,7 +346,6 @@ final class AutoSetup {
                 }
                 catch (Exception e) {
                     problem = e instanceof Install.Problem ? e.getMessage() : T.t("It could not be unpacked: ") + e.getMessage();
-                    Journal.note("auto setup", g.id + ": not unpacked from " + disc.file.getName() + ": " + e);
                 }
             }
             Install.TitleUpdate tu = Install.titleUpdate(g);
@@ -364,7 +366,7 @@ final class AutoSetup {
                         Uri file = Uri.fromFile(Finder.unpack(app, found, progress()));
                         String as = Install.packageName(app, file, tu);
                         if (as != null) TitleUpdateFlow.copy(app, file, TitleUpdateFlow.imports(app, g), as);
-                    } catch (Exception e) { Journal.note("auto setup", g.id + ": title update not copied: " + e); }
+                    } catch (Exception e) { Journal.note("auto setup", g.id + ": title update not copied: " + e.getClass().getSimpleName()); }
                 }
             }
             final Uri use = from;
@@ -375,7 +377,7 @@ final class AutoSetup {
                 if (why != null) { failed.put(g.id, why); Finder.cleanUnpacked(app, null); a.refreshSoon(); return; }
                 // Not tied to this activity: it may have been made again while the game was unpacked (minutes), and
                 // the install must start all the same. The launcher's current screen picks it up as it refreshes.
-                Journal.note("auto setup", "installing " + g.id + " from " + disc.where + (disc.archived() ? " (unpacked from " + disc.file.getName() + ")" : ""));
+                Journal.note("auto setup", "installing " + g.id);
                 Install.start(app, g, use, w, false);
                 if (!a.isFinishing()) a.refreshSoon();
                 if (on) { main.removeCallbacksAndMessages(null); main.postDelayed(() -> look(current(a)), 3000); }

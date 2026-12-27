@@ -12,4 +12,13 @@ public interface InstallSink {
     void report(int stage, long bytesDone, long bytesTotal, int filesDone, int filesTotal, String item);
 
     boolean cancelled();
+
+    /** One line for the app's journal (what happened, details): nothing the player sees. An app that does not know it ignores it. */
+    default void note(String what, String detail) {}
+
+    /**
+     * Something the player should read once although the install went through. As for an InstallProblem: a code, the
+     * English sentence, and its changing parts in order. An app that does not know it ignores it.
+     */
+    default void warn(String code, String message, String... values) {}
 }

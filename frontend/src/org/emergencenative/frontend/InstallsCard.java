@@ -141,8 +141,9 @@ final class InstallsCard extends LinearLayout implements Tour.Squeezable {
     private long rideLeft(Games.Game g) {
         long n = 0;
         Addons.Job aj = addonJob(g);
+        java.util.Set<String> installed = a.games.status(g).addons;
         for (Addons.Addon x : ride(g)) {
-            if (Addons.installed(getContext(), g, x.id)) continue;
+            if (installed.contains(x.id)) continue;
             long b = addonBytes(g, x);
             n += aj != null && aj.addon.id.equals(x.id) ? Math.round(b * (1f - aj.fraction())) : b;
         }
@@ -157,9 +158,10 @@ final class InstallsCard extends LinearLayout implements Tour.Squeezable {
         if (last != null && last.game == g && last.error != null) return Kind.STOPPED;
         Games.Status st = a.games.status(g);
         if (AutoSetup.failed.containsKey(g.id) && st.state == Games.State.NEEDS_SETUP) return Kind.STOPPED;
+        if (st.needsUpdate) return Kind.NEEDS_TU;
         if (st.state == Games.State.READY || st.state == Games.State.RUNNING) {
             if (rideOpen(g)) return Kind.ADDON;
-            return st.needsUpdate ? Kind.NEEDS_TU : Kind.READY;
+            return Kind.READY;
         }
         if (AutoSetup.disc(g) != null) return AutoSetup.running() ? Kind.QUEUED : Kind.WAITING;
         return Kind.MISSING;
@@ -174,20 +176,23 @@ final class InstallsCard extends LinearLayout implements Tour.Squeezable {
     private void tick() {
         StringBuilder rides = new StringBuilder();
         for (Games.Game g : Games.ALL) {
-            java.util.List<Addons.Addon> l = AutoSetup.riding(getContext(), g);
+            java.util.Set<String> installed = a.games.status(g).addons;
+            java.util.List<Addons.Addon> l = AutoSetup.riding(getContext(), g, installed);
             int in = 0;
-            for (Addons.Addon x : l) { boolean have = Addons.installed(getContext(), g, x.id); if (have) in++; rides.append(x.id).append(have ? '+' : '-'); }
+            for (Addons.Addon x : l) { boolean have = installed.contains(x.id); if (have) in++; rides.append(x.id).append(have ? '+' : '-'); }
             ride.put(g.id, l);
             rideIn.put(g.id, in);
             rides.append('|');
         }
         Kind[] k = new Kind[Games.ALL.length];
         int ready = 0, active = -1;
+        boolean needsUpdate = false;
         long queuedBytes = 0;
         for (int i = 0; i < k.length; i++) {
             Games.Game g = Games.ALL[i];
             k[i] = kind(g);
-            if (k[i] == Kind.READY || k[i] == Kind.NEEDS_TU) ready++;
+            if (k[i] == Kind.READY) ready++;
+            if (k[i] == Kind.NEEDS_TU) needsUpdate = true;
             if (k[i] == Kind.ACTIVE || k[i] == Kind.PREPARING || (k[i] == Kind.ADDON && active < 0)) active = i;
             if (k[i] == Kind.QUEUED) queuedBytes += bytes(g);
             // A game's add-ons, still to go in after it (or going in now).
@@ -228,7 +233,7 @@ final class InstallsCard extends LinearLayout implements Tour.Squeezable {
             s = ready + T.t(" of 4 ready") + "  ·  " + eta;
         } else if (ready == Games.ALL.length) { h = T.t("All four games are ready"); s = T.t("Pick one on the library and play."); }
         else if (ready > 0) { h = ready + T.t(" of 4 games ready"); s = T.t("Set the rest up from their cards whenever you like."); }
-        else { h = T.t("Your games"); s = AutoSetup.running() ? T.t("Getting ready...") : T.t("They install as soon as you choose where they live."); }
+        else { h = T.t("Your games"); s = needsUpdate ? T.t("Installed  ·  needs title update") : AutoSetup.running() ? T.t("Getting ready...") : T.t("They install as soon as you choose where they live."); }
         head.setText(h);
         summary.setText(s);
         float[] parts = new float[k.length];

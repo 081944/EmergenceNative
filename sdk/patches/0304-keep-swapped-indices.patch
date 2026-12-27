@@ -1,0 +1,307 @@
+Subject: EN_INDEX_KEEP=1: the indices swapped for Mali are kept between frames
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0279, 0281 to 0283, 0293, 0295 to 0303)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: with EN_INDEX_SWAP (0228) Gears 2 "Free Parking" swaps 2,740 index ranges, 6.1 million indices, 12 MB, in
+ every frame, and drops them at its end. The primitive step is 1.1 to 1.6 us a draw of 4.8 to 5.5 there and 3.1 of
+ 7.3 in the hospital, on a thread that is at 90 % of a core. Now a range met a second time unchanged is swapped into
+ a buffer that stays (two of 32 MB, filled in turn). A write by the title is noticed as for every other
+ draw: the page is requested, so it is watched and uploaded again, and each upload has a number.
+ Ranges that change often use the frame's buffer as before. Off by default. Not run yet.
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+index 6b6f0d6..27e0a24 100644
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -112,6 +112,21 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   void RangeWrittenByGPU(u32 start, u32 length);
+   /** SDK 0228: whether a page of the range holds what the GPU wrote, which main memory lacks. */
+   bool EnHoldsGPUWrites(u32 start, u32 length) const;
++  /**
++   * SDK 0304, EN_INDEX_KEEP: every upload or GPU write of a page gets the next number. What was read from
++   * main memory after a request for a range holds until EnNewestUpload of the range is above the number then.
++   * Only from the thread that requests ranges.
++   */
++  void EnCountUploads() { en_page_upload_.assign(num_system_page_flags_ * 64, 0); }
++  u64 EnUploadNumber() const { return en_upload_number_; }
++  u64 EnNewestUpload(u32 start, u32 length) const {
++    if (en_page_upload_.empty()) return UINT64_MAX;  // not counted: never the same
++    u64 newest = 0;
++    for (u32 page = start >> page_size_log2_; page <= (start + length - 1) >> page_size_log2_; ++page) {
++      newest = std::max(newest, en_page_upload_[page]);
++    }
++    return newest;
++  }
+ 
+  protected:
+   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
+@@ -186,6 +201,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   /** Pages whose buffer contents are in sync with guest memory. */
+   std::vector<u64> system_page_flags_valid_;
+   std::vector<u64> system_page_flags_valid_and_gpu_written_;
++  std::vector<u64> en_page_upload_;  // SDK 0304, empty unless asked for
++  u64 en_upload_number_ = 0;
+   u32 num_system_page_flags_ = 0;
+ 
+   struct GlobalWatch {
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index 82bbfcd..67d6a36 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -330,6 +330,12 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
+   u32 valid_block_first = valid_page_first >> 6;
+   u32 valid_block_last = valid_page_last >> 6;
+ 
++  if (!en_page_upload_.empty()) {  // SDK 0304
++    ++en_upload_number_;
++    std::fill(en_page_upload_.begin() + valid_page_first, en_page_upload_.begin() + valid_page_last + 1,
++              en_upload_number_);
++  }
++
+   {
+     auto lock = AcquireLock();
+ 
+diff --git a/src/gpu/xenos/primitive_processor.h b/src/gpu/xenos/primitive_processor.h
+index 0d3140d..28a97d6 100644
+--- a/src/gpu/xenos/primitive_processor.h
++++ b/src/gpu/xenos/primitive_processor.h
+@@ -234,7 +234,29 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
+                                                                u32 coalignment_original_address,
+                                                                size_t& driver_handle_out) = 0;
+ 
++  /**
++   * SDK 0304, EN_INDEX_KEEP: memory for indices that outlive the frame. Null when there is none now.
++   *
++   * @param size_bytes The size.
++   * @param place_out Names the memory for EnKeptIndices.
++   * @param emptied_out Set when all places given before are gone.
++   */
++  virtual void* EnKeepIndices([[maybe_unused]] u32 size_bytes, [[maybe_unused]] u64& place_out,
++                              [[maybe_unused]] bool& emptied_out) {
++    return nullptr;
++  }
++  /** The driver handle of a place, for this frame. */
++  virtual size_t EnKeptIndices([[maybe_unused]] u64 place) { return SIZE_MAX; }
++
+  private:
++  /** SDK 0304: 16-bit index ranges seen, by address and count. */
++  struct EnKept {
++    u64 upload = 0;            // the upload number when it was read
++    u64 place = UINT64_MAX;    // none: seen once, not kept yet
++    u32 changes = 0;
++  };
++  std::unordered_map<u64, EnKept> en_kept_;
++
+   struct PassthroughIndexTransform {
+     u16 operator()(u16 index) const { return index; }
+     u32 operator()(u32 index) const { return index; }
+diff --git a/src/gpu/xenos/primitive_processor.cpp b/src/gpu/xenos/primitive_processor.cpp
+index 07b10e5..ca3eb5f 100644
+--- a/src/gpu/xenos/primitive_processor.cpp
++++ b/src/gpu/xenos/primitive_processor.cpp
+@@ -733,28 +733,89 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
+       cacheable.host_shader_index_endian == xenos::Endian::k8in16 &&
+       cacheable.host_draw_vertex_count &&
+       !shared_memory_.EnHoldsGPUWrites(guest_index_base, guest_index_buffer_needed_bytes)) {
+-    const u16* const guest_indices =
+-        GetPhysicalForRead<u16>(physical_memory_, guest_index_base, guest_index_buffer_needed_bytes);
+-    if (!guest_indices) {
+-      return false;
++    // SDK 0304, EN_INDEX_KEEP=1 (default off): the swapped indices are kept until the title writes to their
++    // pages. The request makes that known as for every other draw: a written page is uploaded again, which
++    // gives it a new number. Kept from the second time they are met unchanged; what changes often is not.
++    static const bool en_index_keep = [this] {
++      const char* v = std::getenv("EN_INDEX_KEEP");
++      const bool on = v && v[0] == '1';
++      if (on) {
++        shared_memory_.EnCountUploads();
++        REXGPU_INFO("EN index keep: on, swapped indices are kept between frames");
++      }
++      return on;
++    }();
++    static u64 kept_draws = 0, kept_new = 0, kept_changed = 0, kept_emptied = 0;
++    void* host_indices = nullptr;
++    bool swapped = false;
++    if (en_index_keep &&
++        shared_memory_.RequestRangeForDraw(guest_index_base, guest_index_buffer_needed_bytes, true)) {
++      constexpr u32 kChangesOften = 8;
++      const u64 key = u64(guest_index_base) | u64(cacheable.host_draw_vertex_count) << 32;
++      if (en_kept_.size() > 65536) en_kept_.clear();
++      EnKept& kept = en_kept_[key];
++      const bool same = kept.upload && shared_memory_.EnNewestUpload(
++                                           guest_index_base, guest_index_buffer_needed_bytes) <= kept.upload;
++      if (same && kept.place != UINT64_MAX) {
++        cacheable.host_index_buffer_handle = EnKeptIndices(kept.place);
++        swapped = true;
++        ++kept_draws;
++      } else if (same && kept.changes < kChangesOften) {
++        const u64 upload = kept.upload;
++        const u32 changes = kept.changes;
++        u64 place = UINT64_MAX;
++        bool emptied = false;
++        host_indices = EnKeepIndices(guest_index_buffer_needed_bytes, place, emptied);
++        if (emptied) {
++          en_kept_.clear();
++          ++kept_emptied;
++        }
++        if (host_indices) {
++          en_kept_[key] = EnKept{upload, place, changes};
++          cacheable.host_index_buffer_handle = EnKeptIndices(place);
++          ++kept_new;
++        }
++      } else if (!same) {
++        if (kept.upload) {
++          ++kept.changes;
++          ++kept_changed;
++        }
++        kept.place = UINT64_MAX;
++        kept.upload = std::max<u64>(shared_memory_.EnUploadNumber(), 1);
++      }
+     }
+-    void* const host_indices = RequestHostConvertedIndexBufferForCurrentFrame(
+-        xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, guest_index_base,
+-        cacheable.host_index_buffer_handle);
+-    if (!host_indices) {
+-      return false;
++    if (!swapped) {
++      const u16* const guest_indices = GetPhysicalForRead<u16>(physical_memory_, guest_index_base,
++                                                               guest_index_buffer_needed_bytes);
++      if (!guest_indices) {
++        return false;
++      }
++      if (!host_indices) {
++        host_indices = RequestHostConvertedIndexBufferForCurrentFrame(
++            xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, guest_index_base,
++            cacheable.host_index_buffer_handle);
++      }
++      if (!host_indices) {
++        return false;
++      }
++      rex::memory::copy_and_swap_16_unaligned(host_indices, guest_indices,
++                                              cacheable.host_draw_vertex_count);
+     }
+-    rex::memory::copy_and_swap_16_unaligned(host_indices, guest_indices,
+-                                            cacheable.host_draw_vertex_count);
+     cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
+     cacheable.host_shader_index_endian = xenos::Endian::kNone;
+     static u64 draws = 0, indices = 0;
+     static auto logged_at = std::chrono::steady_clock::now();
+     ++draws;
+-    indices += cacheable.host_draw_vertex_count;
++    indices += swapped ? 0 : cacheable.host_draw_vertex_count;
+     const auto now = std::chrono::steady_clock::now();
+     if (now - logged_at >= std::chrono::seconds(5)) {
+       REXGPU_INFO("EN index swap 5 s: {} draws, {} indices", draws, indices);
++      if (en_index_keep) {
++        REXGPU_INFO("EN index keep 5 s: {} draws with kept indices, {} newly kept, {} changed, {} times "
++                    "emptied, {} ranges known", kept_draws, kept_new, kept_changed, kept_emptied,
++                    en_kept_.size());
++        kept_draws = kept_new = kept_changed = kept_emptied = 0;
++      }
+       draws = indices = 0;
+       logged_at = now;
+     }
+diff --git a/src/gpu/xenos/vulkan/primitive_processor.h b/src/gpu/xenos/vulkan/primitive_processor.h
+index 3a68423..31c89a9 100644
+--- a/src/gpu/xenos/vulkan/primitive_processor.h
++++ b/src/gpu/xenos/vulkan/primitive_processor.h
+@@ -58,10 +58,26 @@ class VulkanPrimitiveProcessor final : public PrimitiveProcessor {
+                                                        bool coalign_for_simd,
+                                                        u32 coalignment_original_address,
+                                                        size_t& driver_handle_out) override;
++  void* EnKeepIndices(u32 size_bytes, u64& place_out, bool& emptied_out) override;
++  size_t EnKeptIndices(u64 place) override;
+ 
+  private:
+   VulkanCommandProcessor& command_processor_;
+ 
++  /** SDK 0304: two buffers, filled in turn. The full one is used again when the GPU is done with it. */
++  struct EnKeepBuffer {
++    VkBuffer buffer = VK_NULL_HANDLE;
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++    u32 memory_type = 0;
++    u8* mapping = nullptr;
++    u32 used = 0, flushed = 0;
++    u64 last_frame = 0;
++  };
++  static constexpr u32 kEnKeepBytes = 32u << 20;
++  EnKeepBuffer en_keep_[2];
++  u32 en_keep_now_ = 0;
++  bool en_keep_failed_ = false;
++
+   VkDeviceSize builtin_index_buffer_size_ = 0;
+   VkBuffer builtin_index_buffer_ = VK_NULL_HANDLE;
+   VkDeviceMemory builtin_index_buffer_memory_ = VK_NULL_HANDLE;
+diff --git a/src/gpu/xenos/vulkan/primitive_processor.cpp b/src/gpu/xenos/vulkan/primitive_processor.cpp
+index 9e498c0..6e55524 100644
+--- a/src/gpu/xenos/vulkan/primitive_processor.cpp
++++ b/src/gpu/xenos/vulkan/primitive_processor.cpp
+@@ -64,6 +64,11 @@ void VulkanPrimitiveProcessor::Shutdown(bool from_destructor) {
+ 
+   frame_index_buffers_.clear();
+   frame_index_buffer_pool_.reset();
++  for (EnKeepBuffer& keep : en_keep_) {  // SDK 0304; freeing the memory unmaps it
++    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, keep.buffer);
++    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, keep.memory);
++    keep = EnKeepBuffer();
++  }
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
+                                              builtin_index_buffer_upload_);
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+@@ -119,6 +124,57 @@ void VulkanPrimitiveProcessor::BeginFrame() {
+ 
+ void VulkanPrimitiveProcessor::EndSubmission() {
+   frame_index_buffer_pool_->FlushWrites();
++  for (EnKeepBuffer& keep : en_keep_) {  // SDK 0304
++    if (keep.used > keep.flushed) {
++      gpu::vulkan::objects::FlushMappedMemoryRange(command_processor_.GetVulkanDevice(), keep.memory,
++                                                   keep.memory_type, keep.flushed, kEnKeepBytes,
++                                                   keep.used - keep.flushed);
++      keep.flushed = keep.used;
++    }
++  }
++}
++
++// SDK 0304
++void* VulkanPrimitiveProcessor::EnKeepIndices(u32 size_bytes, u64& place_out, bool& emptied_out) {
++  if (en_keep_failed_ || size_bytes > kEnKeepBytes) {
++    return nullptr;
++  }
++  if (en_keep_[en_keep_now_].used + size_bytes > kEnKeepBytes) {
++    EnKeepBuffer& next = en_keep_[en_keep_now_ ^ 1];
++    if (next.used && command_processor_.GetCompletedFrame() < next.last_frame) {
++      return nullptr;  // the GPU may still read it: this frame's buffer has to do
++    }
++    en_keep_[en_keep_now_].last_frame = command_processor_.GetCurrentFrame();
++    en_keep_now_ ^= 1;
++    next.used = next.flushed = 0;
++    emptied_out = true;
++  }
++  EnKeepBuffer& keep = en_keep_[en_keep_now_];
++  if (!keep.mapping) {
++    const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++    void* mapping = nullptr;
++    if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
++            vulkan_device, kEnKeepBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
++            gpu::vulkan::objects::MemoryPurpose::kUpload, keep.buffer, keep.memory, &keep.memory_type) ||
++        dfn.vkMapMemory(vulkan_device->GetDevice(), keep.memory, 0, VK_WHOLE_SIZE, 0, &mapping) !=
++            VK_SUCCESS) {
++      REXGPU_ERROR("EN index keep: no memory for the kept indices, going on without");
++      en_keep_failed_ = true;
++      return nullptr;
++    }
++    keep.mapping = static_cast<u8*>(mapping);
++  }
++  place_out = u64(en_keep_now_) << 32 | keep.used;
++  u8* const target = keep.mapping + keep.used;
++  keep.used = std::min(kEnKeepBytes, rex::RoundUpPow2(keep.used + size_bytes, 64u));
++  return target;
++}
++
++size_t VulkanPrimitiveProcessor::EnKeptIndices(u64 place) {
++  const size_t handle = frame_index_buffers_.size();
++  frame_index_buffers_.emplace_back(en_keep_[place >> 32].buffer, static_cast<VkDeviceSize>(u32(place)));
++  return handle;
+ }
+ 
+ void VulkanPrimitiveProcessor::EndFrame() {

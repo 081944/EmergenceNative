@@ -4,7 +4,13 @@
 // the game's own script has a Horde command, GearGameHorde_Base.Friends, that fills the player
 // team to five with Versus bots (AddBot, the GearAI_TDM controller) and spawns them when the match
 // is already running. Nothing in the game calls it and the game reads no keyboard, so this runs it
-// once per match: right after the game info's first StartNextWave of a map.
+// once per match, at the end of the waiting phase (right after PendingMatch.EndState, where the game's
+// own Versus code adds its bots). The moment matters: AddBot picks a different character for each bot,
+// but SetPlayerClassFromPlayerSelection loads a character's model only while the game info is in
+// PendingMatch. Bots added later keep the picked name and get the default model, so all look alike.
+// Friends is found there through the game info's class. (Noting it at PostLogin did not work: a match
+// started from the lobby travels seamlessly, and that never calls PostLogin; PC, 2026-12-26.) If that run
+// added no bot, Friends runs right after the first StartNextWave of the map, as before (late, look-alikes).
 //
 // How a script function is run from here: UE3 executes every script UFunction through
 // UObject::ProcessInternal (sub_822EFD40, hooked in script_trace.cpp) with r3 = the object, r4 = an
@@ -52,6 +58,7 @@ bool Plausible(uint32_t address) { return address >= 0x10000 && address < kGuest
 struct Names {
   bool ok = false;
   uint32_t start_next_wave = 0, friends = 0, add_bot = 0, restart_player = 0;  // the last two for the log
+  uint32_t end_state = 0, pending_match = 0;  // for the early run
 };
 
 // Whether `length` bytes at `address` are mapped guest memory (reading anything else would fault).
@@ -146,7 +153,9 @@ Names ScanNames(const uint8_t* base) {
       return n;
     }
     for (uint32_t i = 1;
-         i < kNamesMax && !(n.start_next_wave && n.friends && n.add_bot && n.restart_player); ++i) {
+         i < kNamesMax && !(n.start_next_wave && n.friends && n.add_bot && n.restart_player &&
+                            n.end_state && n.pending_match);
+         ++i) {
       if ((i & 0x3FFF) == 0 && !Mapped(g_names_data + 4 * i, 0x10000)) {
         break;
       }
@@ -166,6 +175,11 @@ Names ScanNames(const uint8_t* base) {
         n.add_bot = i;
       } else if (!n.restart_player && std::strncmp(text, "RestartPlayer", 14) == 0) {
         n.restart_player = i;
+
+      } else if (!n.end_state && std::strncmp(text, "EndState", 9) == 0) {
+        n.end_state = i;
+      } else if (!n.pending_match && std::strncmp(text, "PendingMatch", 13) == 0) {
+        n.pending_match = i;
       }
     }
     n.ok = n.start_next_wave && n.friends;
@@ -215,6 +229,24 @@ uint32_t FindFriends(const uint8_t* base, uint32_t node, uint32_t friends_name) 
   return 0;
 }
 
+// Friends in the class of the game info `object` or its parents, 0 when it has none (Versus, the
+// campaign). Offsets read from the running game (PC, 2026-12-26): UObject Class +34, UStruct super +40,
+// Children +44, UField Next +3C. Runs once at the end of a waiting phase.
+uint32_t FindFriendsOf(const uint8_t* base, uint32_t object, uint32_t friends_name) {
+  uint32_t type = U32(base, object + 0x34);
+  for (int depth = 0; depth < 16 && Plausible(type) && Mapped(type, 0x60); ++depth) {
+    uint32_t field = U32(base, type + 0x44);
+    for (int i = 0; i < 4000 && Plausible(field) && Mapped(field, 0x60); ++i) {
+      if (NameIs(base, field, friends_name)) {
+        return field;
+      }
+      field = U32(base, field + 0x3c);
+    }
+    type = U32(base, type + 0x40);
+  }
+  return 0;
+}
+
 thread_local bool t_running = false;
 // Script calls made inside a Friends run, for its log line.
 uint32_t g_add_bot_calls = 0, g_restart_calls = 0;
@@ -227,54 +259,13 @@ int Mode() {
   return mode;
 }
 
-}  // namespace
-
-// 1: on. 2: on, and Friends is run a second time right after the first (a test: the second run must add
-// no bot).
-bool EnGow3HordeBotsOn() { return Mode() != 0; }
-
-// Called by the ProcessInternal hook after a script function returned. `frame` is the FFrame it ran
-// with (still on the caller's stack), `saved` its first 0x28 bytes copied before the call.
-void EnGow3HordeBotsAfterCall(PPCContext& ctx, uint8_t* base, uint32_t object, uint32_t node,
-                              const uint8_t* saved) {
-  if (t_running) {
-    const Names& n = NameIndices(base);
-    g_add_bot_calls += NameIs(base, node, n.add_bot);
-    g_restart_calls += NameIs(base, node, n.restart_player);
-    return;
-  }
-  const Names& names = NameIndices(base);
-  if (!names.ok || !NameIs(base, node, names.start_next_wave)) {
-    return;
-  }
-  {
-    // Which StartNextWave this is: its caller (0 when called from native code such as a timer).
-    uint32_t previous;
-    std::memcpy(&previous, saved + 0x20, 4);
-    previous = __builtin_bswap32(previous);
-    const uint32_t caller_node = Plausible(previous) ? U32(base, previous + 0x10) : 0;
-    const uint32_t name = caller_node ? U32(base, caller_node + 0x2c) : 0;
-    const uint32_t entry = name && g_names_data ? U32(base, g_names_data + 4 * name) : 0;
-    char text[40] = "-";
-    if (entry >= 0x10000 && entry < kGuestEnd) {
-      std::snprintf(text, sizeof(text), "%.32s", reinterpret_cast<const char*>(base + entry + 8));
-    }
-    REXLOG_INFO("EN horde bots: StartNextWave on {:08X}, called from {}", object, text);
-  }
-  static uint32_t done_object = 0, done_generation = ~0u;
-  uint32_t generation = 0;
-#ifdef REX_PERF_MAP_LOAD_STARTING
-  generation = rex::perf::MapGeneration();
-#endif
-  if (object == done_object && generation == done_generation) {
-    return;
-  }
-  done_object = object;
-  done_generation = generation;
-  const uint32_t friends = FindFriends(base, node, names.friends);
+// Runs the script function `friends` on the Horde game info `object`; returns the number of AddBot calls
+// it made. `saved` = the start of the script frame of the call this follows.
+uint32_t RunFriends(PPCContext& ctx, uint8_t* base, uint32_t object, uint32_t friends, const uint8_t* saved,
+                    uint32_t generation, const char* when) {
   const uint32_t code = friends ? U32(base, friends + 0x4c) : 0;
   if (!Plausible(code & ~3u) || !code) {
-    return;
+    return 0;
   }
   // A frame, its locals and the result on the guest stack, below the caller's (16-byte aligned,
   // with the back chain), clear of the 288-byte area below the caller's stack pointer that PowerPC
@@ -295,8 +286,10 @@ void EnGow3HordeBotsAfterCall(PPCContext& ctx, uint8_t* base, uint32_t object, u
   call.r3.u64 = object;
   call.r4.u64 = frame;
   call.r5.u64 = result;
+  uint32_t added = 0;
   for (int run = 1; run <= Mode(); ++run) {
-    REXLOG_INFO("EN horde bots: running Friends on the Horde game info (map {}, run {})", generation, run);
+    REXLOG_INFO("EN horde bots: running Friends {} (map {}, run {})", when,
+                generation, run);
     PPCContext again = call;
     std::memset(base + locals, 0, 0x100);
     Put32(base, frame + 0x18, code);
@@ -306,5 +299,83 @@ void EnGow3HordeBotsAfterCall(PPCContext& ctx, uint8_t* base, uint32_t object, u
     t_running = false;
     REXLOG_INFO("EN horde bots: Friends returned ({} AddBot calls, {} RestartPlayer calls)", g_add_bot_calls,
                 g_restart_calls);
+    added += g_add_bot_calls;
   }
+  return added;
+}
+
+uint32_t CurrentGeneration() {
+#ifdef REX_PERF_MAP_LOAD_STARTING
+  return rex::perf::MapGeneration();
+#else
+  return 0;
+#endif
+}
+
+// The Horde game info whose waiting phase ended last, and whether the early run added bots to it.
+struct Waiting {
+  uint32_t object = 0, generation = ~0u;
+  bool added = false;
+} g_waiting;
+
+}  // namespace
+
+// 1: on. 2: on, and Friends is run a second time right after the first (a test: the second run must add
+// no bot).
+bool EnGow3HordeBotsOn() { return Mode() != 0; }
+
+// Called by the ProcessInternal hook after a script function returned. `frame` is the FFrame it ran
+// with (still on the caller's stack), `saved` its first 0x28 bytes copied before the call.
+void EnGow3HordeBotsAfterCall(PPCContext& ctx, uint8_t* base, uint32_t object, uint32_t node,
+                              const uint8_t* saved) {
+  if (t_running) {
+    const Names& n = NameIndices(base);
+    g_add_bot_calls += NameIs(base, node, n.add_bot);
+    g_restart_calls += NameIs(base, node, n.restart_player);
+    return;
+  }
+  const Names& names = NameIndices(base);
+  if (!names.ok) {
+    return;
+  }
+  if (NameIs(base, node, names.end_state) && NameIs(base, U32(base, node + 0x28), names.pending_match)) {
+    const uint32_t generation = CurrentGeneration();
+    if (object == g_waiting.object && generation == g_waiting.generation) {
+      return;  // a parent state's EndState of the same wait
+    }
+    if (const uint32_t friends = FindFriendsOf(base, object, names.friends)) {
+      g_waiting = {object, generation, false};
+      g_waiting.added = RunFriends(ctx, base, object, friends, saved, generation, "as the wait ends") != 0;
+    }
+    return;
+  }
+  if (!NameIs(base, node, names.start_next_wave)) {
+    return;
+  }
+  {
+    // Which StartNextWave this is: its caller (0 when called from native code such as a timer).
+    uint32_t previous;
+    std::memcpy(&previous, saved + 0x20, 4);
+    previous = __builtin_bswap32(previous);
+    const uint32_t caller_node = Plausible(previous) ? U32(base, previous + 0x10) : 0;
+    const uint32_t name = caller_node ? U32(base, caller_node + 0x2c) : 0;
+    const uint32_t entry = name && g_names_data ? U32(base, g_names_data + 4 * name) : 0;
+    char text[40] = "-";
+    if (entry >= 0x10000 && entry < kGuestEnd) {
+      std::snprintf(text, sizeof(text), "%.32s", reinterpret_cast<const char*>(base + entry + 8));
+    }
+    REXLOG_INFO("EN horde bots: StartNextWave on {:08X}, called from {}", object, text);
+  }
+  static uint32_t done_object = 0, done_generation = ~0u;
+  const uint32_t generation = CurrentGeneration();
+  if (object == done_object && generation == done_generation) {
+    return;
+  }
+  done_object = object;
+  done_generation = generation;
+  if (object == g_waiting.object && generation == g_waiting.generation && g_waiting.added) {
+    return;  // the bots are in since the wait; the game spawned them with the match
+  }
+  const uint32_t friends = FindFriends(base, node, names.friends);
+  RunFriends(ctx, base, object, friends, saved, generation, "after the first StartNextWave");
 }

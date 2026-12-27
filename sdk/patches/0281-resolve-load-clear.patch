@@ -1,0 +1,130 @@
+Subject: EN_RESOLVE_LOAD_CLEAR=1 starts a clear-only resolve pass with CLEAR
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d, as patched in sdk/upstream on 2026-12-26.
+Provenance: Original Emergence Native change. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: on classic render passes a resolve clear loads its one attachment before clearing it.
+ With no ownership copies, make the render area exactly the cleared rectangle. Keep STORE and
+ the existing clear value including stencil. Close here so no later draw inherits that area.
+ Off when unset. Failed variant creation falls back to the old pass.
+Risk: ending early may cost a pass. Watch partial tiles, depth edges and neighbouring atlas cells.
+Measure: EN resolve clear 5 s counts hits. Compare passes, transfers and clears under EN_GPU_PROFILE,
+ then busy time and frame tails without profiling. Check colour, shadows and HUD in motion.
+
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -234,7 +234,8 @@
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer);
+   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+-      VkImageView transfer_dest_view, bool transfer_dest_is_depth);
++      VkImageView transfer_dest_view, bool transfer_dest_is_depth,
++      const VkRect2D* clear_area = nullptr, const VkClearValue* clear_value = nullptr);
+   /**
+    * Ends the render pass. Needed before anything outside the render pass scope, including
+    * pipeline barriers that are not part of it. The submission must be open.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4816,7 +4816,8 @@
+ 
+ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+-    VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
++    VkImageView transfer_dest_view, bool transfer_dest_is_depth,
++    const VkRect2D* clear_area, const VkClearValue* clear_value) {
+   SubmitBarriers(false);
+   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
+@@ -4911,8 +4912,11 @@
+     render_pass_begin_info.renderArea.offset.x = 0;
+     render_pass_begin_info.renderArea.offset.y = 0;
+     render_pass_begin_info.renderArea.extent = framebuffer->host_extent;
+-    render_pass_begin_info.clearValueCount = 0;
+-    render_pass_begin_info.pClearValues = nullptr;
++    if (clear_area) {
++      render_pass_begin_info.renderArea = *clear_area;
++    }
++    render_pass_begin_info.clearValueCount = clear_value ? 1 : 0;
++    render_pass_begin_info.pClearValues = clear_value;
+     rex::perf::GetFrameEvents().render_passes.fetch_add(1, std::memory_order_relaxed);
+     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
+                                                   VK_SUBPASS_CONTENTS_INLINE);
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -78,6 +78,9 @@
+ }  // namespace shaders
+ 
+ namespace {
++// SDK 0281. Only the local render pass lookup uses this tag in RenderPassKey::padding.
++constexpr u32 kEnResolveClear = 1;
++
+ // EN_LOG_TRANSFERS=1: a total of render-target ownership transfers every 5 s, by kind.
+ // EN_LOG_PIPELINES=1: one line per transfer pipeline created, with its handle.
+ bool EnLogTransfers() {
+@@ -1972,6 +1975,14 @@
+     attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+     attachment.initialLayout = VulkanRenderTarget::kColorDrawLayout;
+     attachment.finalLayout = VulkanRenderTarget::kColorDrawLayout;
++  }
++
++  if (key.padding == kEnResolveClear) {
++    REX_ASSERT(key.depth_and_color_used == 1 || key.depth_and_color_used == 2);
++    attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
++    if (key.depth_and_color_used == 1) {
++      attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
++    }
+   }
+ 
+   VkAttachmentReference depth_stencil_attachment;
+@@ -5406,8 +5417,6 @@
+     }
+ 
+     if (resolve_clear_needed) {
+-      command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
+       VkClearAttachment resolve_clear_attachment;
+       resolve_clear_attachment.colorAttachment = 0;
+       resolve_clear_attachment.clearValue = {};
+@@ -5525,6 +5534,40 @@
+           } break;
+         }
+       }
++      static const bool en_load_clear = [] {
++        const char* v = std::getenv("EN_RESOLVE_LOAD_CLEAR");
++        return v && v[0] == '1';
++      }();
++      if (en_load_clear && current_transfers.empty() &&
++          !(command_processor_.GetVulkanSettings().dynamic_rendering.Get() &&
++            vulkan_device->GetProperties().dynamicRendering)) {
++        const VkRect2D& area = resolve_clear_rect.rect;
++        const VkExtent2D extent = transfer_framebuffer->host_extent;
++        RenderPassKey clear_key = transfer_render_pass_key;
++        clear_key.padding = kEnResolveClear;
++        if (area.offset.x >= 0 && area.offset.y >= 0 && area.extent.width && area.extent.height &&
++            u64(area.offset.x) + area.extent.width <= extent.width &&
++            u64(area.offset.y) + area.extent.height <= extent.height) {
++          if (VkRenderPass pass = GetHostRenderTargetsRenderPass(clear_key)) {
++            command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
++                pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth, &area,
++                &resolve_clear_attachment.clearValue);
++            command_processor_.EndRenderPass();
++            static u64 hits = 0, depth = 0;
++            static auto logged = std::chrono::steady_clock::now();
++            ++hits;
++            depth += dest_rt_key.is_depth;
++            if (std::chrono::steady_clock::now() - logged >= std::chrono::seconds(5)) {
++              REXGPU_INFO("EN resolve clear 5 s: {} load clears, {} depth", hits, depth);
++              hits = depth = 0;
++              logged = std::chrono::steady_clock::now();
++            }
++            continue;
++          }
++        }
++      }
++      command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
++          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
+       command_buffer.CmdVkClearAttachments(1, &resolve_clear_attachment, 1, &resolve_clear_rect);
+     }
+   }

@@ -88,7 +88,7 @@ final class CollectibleLore {
         String stamp = f.getPath() + ":" + f.length() + ":" + f.lastModified();
         if (!stamp.equals(cachedFor)) {
             HashMap<String, Entry> read = new HashMap<>();
-            try { read = read(f); } catch (IOException | RuntimeException e) { Journal.note("collectibles", "the game's text did not read: " + e); }
+            try { read = read(f); } catch (IOException | RuntimeException e) { Journal.note("collectibles", "the game's text did not read: " + e.getClass().getSimpleName()); }
             cached = read;
             cachedFor = stamp;
         }

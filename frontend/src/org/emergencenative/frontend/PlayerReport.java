@@ -153,7 +153,7 @@ final class PlayerReport {
             new Thread(() -> {
                 String body;
                 try { body = build(app, a.reports, g == null ? "shell" : g.id, kind[0], note, null, null).toString(); }
-                catch (Exception e) { body = null; Journal.note("report not made", String.valueOf(e)); }
+                catch (Exception e) { body = null; Journal.note("report not made", e.getClass().getSimpleName()); }
                 final String made = body;
                 if (made == null) { a.runOnUiThread(() -> Toast.makeText(a, T.t("The report could not be made."), Toast.LENGTH_LONG).show()); return; }
                 a.reports.sendPlayerReport(made, ok -> a.runOnUiThread(() -> {

@@ -145,7 +145,7 @@ final class Saves {
         if (!auto(app)) return;
         Handler h = worker();
         h.removeCallbacksAndMessages(g);
-        h.postAtTime(() -> { try { backup(app, g); } catch (RuntimeException | IOException e) { Journal.note("backup failed", g.id + ": " + e.getMessage()); } },
+        h.postAtTime(() -> { try { backup(app, g); } catch (RuntimeException | IOException e) { Journal.note("backup failed", g.id + ": " + e.getClass().getSimpleName()); } },
                 g, android.os.SystemClock.uptimeMillis() + 8000);
         profileChanged(app);   // a save often comes with progress on an achievement
     }
@@ -162,7 +162,7 @@ final class Saves {
         if (!auto(app)) return;
         Handler h = worker();
         h.removeCallbacksAndMessages(PROFILE);
-        h.postAtTime(() -> { try { profileOut(app); } catch (RuntimeException | IOException e) { Journal.note("profile backup failed", String.valueOf(e.getMessage())); } },
+        h.postAtTime(() -> { try { profileOut(app); } catch (RuntimeException | IOException e) { Journal.note("profile backup failed", e.getClass().getSimpleName()); } },
                 PROFILE, android.os.SystemClock.uptimeMillis() + 5000);
     }
 
@@ -180,7 +180,7 @@ final class Saves {
         caughtUp = now;
         worker().postAtTime(() -> {
             try { for (Games.Game g : Games.ALL) backup(app, g); profileOut(app); }
-            catch (RuntimeException | IOException e) { Journal.note("backup failed", String.valueOf(e.getMessage())); }
+            catch (RuntimeException | IOException e) { Journal.note("backup failed", e.getClass().getSimpleName()); }
         }, PROFILE, now + 3000);
     }
 
@@ -204,7 +204,7 @@ final class Saves {
             try {
                 for (Games.Game g : Games.ALL) n += backup(app, g);
                 n += profileOut(app);
-            } catch (RuntimeException | IOException e) { Journal.note("backup failed", String.valueOf(e.getMessage())); n = -1; }
+            } catch (RuntimeException | IOException e) { Journal.note("backup failed", e.getClass().getSimpleName()); n = -1; }
             final int result = n;
             main.post(() -> done.accept(result));
         });
@@ -668,7 +668,7 @@ final class Saves {
      * chosen one. Returns how many games' saves were queued.
      */
     static synchronized int restoreAll(Context c, Uri tree) throws IOException {
-        try { profileIn(c); } catch (IOException e) { Journal.note("profile restore failed", String.valueOf(e.getMessage())); }
+        try { profileIn(c); } catch (IOException e) { Journal.note("profile restore failed", e.getClass().getSimpleName()); }
         ContentResolver r = c.getContentResolver();
         Uri top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
         Uri root = root(r, tree, top, false);

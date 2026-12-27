@@ -37,12 +37,18 @@ def main():
     ap.add_argument("--launcher-apk", default="")
     ap.add_argument("--launcher-url", default="")
     ap.add_argument("--launcher-notes", default="")
+    ap.add_argument("--launcher-version", default="",
+                    help='"code:name", for example "37:0.7.4", when the APK was not built from this working copy '
+                         "(a hotfix branch); default: this copy's frontend/AndroidManifest.xml")
     args = ap.parse_args()
     src, out, key = Path(args.source), Path(args.out), Path(args.key)
     if bool(args.launcher_apk) != bool(args.launcher_url):
         raise SystemExit("--launcher-apk and --launcher-url go together")
-    if args.launcher_url and not args.launcher_url.startswith("https://"):
-        raise SystemExit("--launcher-url must be an https address")
+    # A bare .apk name is a launcher hosted beside the list (a hotfix between GitHub releases): the launcher resolves
+    # it against the list's own address, and Publish-Packs uploads the file from the set folder.
+    hosted = bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.apk", args.launcher_url or ""))
+    if args.launcher_url and not hosted and not args.launcher_url.startswith("https://"):
+        raise SystemExit("--launcher-url must be an https address or a bare .apk name")
     if not key.is_file():
         raise SystemExit(f"{key} does not exist")
     if out.exists():
@@ -66,8 +72,13 @@ def main():
         index["drivers"] = json.loads((R / "tools/release/driver-catalog.json").read_text(encoding="utf-8"))["drivers"]
     if args.launcher_apk:
         launcher = Path(args.launcher_apk)
-        m = re.search(r'android:versionCode="(\d+)"\s+android:versionName="([^"]+)"',
+        m = re.fullmatch(r"(\d+):([0-9][0-9A-Za-z.-]*)", args.launcher_version) if args.launcher_version else \
+            re.search(r'android:versionCode="(\d+)"\s+android:versionName="([^"]+)"',
                       (R / "frontend/AndroidManifest.xml").read_text(encoding="utf-8"))
+        if not m:
+            raise SystemExit('--launcher-version must look like "37:0.7.4"')
+        if hosted:
+            shutil.copy2(launcher, out / args.launcher_url)
         index["launcher"] = {"version": m.group(2), "versionCode": int(m.group(1)), "size": launcher.stat().st_size,
                              "sha256": build_pack.sha256(launcher), "url": args.launcher_url, "notes": args.launcher_notes}
     (out / "index.json").write_text(json.dumps(index, indent=1), encoding="utf-8")

@@ -1,0 +1,28 @@
+Subject: Log which step a slow submission hung in
+Base: rexglue ebac1cf0d04bab0042a5dd6148b34ab3953e9c0d (after the preceding patches in sdk/patches/series, then pending 0225 to 0239 and 0270 to 0278 and 0281 to 0283)
+Provenance: Original Emergence Native change, 2026-12-26. No third-party source.
+License: edits to the upstream files stay under their BSD-3-Clause terms.
+Reason: on ARM's r44p1 driver Gears 2 stood still five times for 3 to 4 s inside EndSubmission in one run, with
+ no pipeline, upload or GPU wait to explain it. A submission over 500 ms now writes one warning with
+ the time before recording, in recording and in vkQueueSubmit. No switch; nothing is written otherwise.
+ Applies after 0281 to 0283.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index ab5b96b..6cd2c93 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -10118,6 +10118,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+           vulkan_device->AcquireQueue(vulkan_device->GetQueueFamilyGraphicsCompute(), 0);
+       submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
+     }
++    // SDK 0279: name the step a submission hung in (seconds inside the driver on r44p1, Gears 2).
++    if (const auto en_end = std::chrono::steady_clock::now();
++        en_end - en_t0 > std::chrono::milliseconds(500)) {
++      using Ms = std::chrono::duration<double, std::milli>;
++      REXGPU_WARN("EN slow submission {}: before recording {:.0f} ms, recording {:.0f} ms, queue "
++                  "submit {:.0f} ms, result {}", GetCurrentSubmission(), Ms(en_t1 - en_t0).count(),
++                  Ms(en_t2 - en_t1).count(), Ms(en_end - en_t2).count(),
++                  static_cast<i32>(submit_result));
++    }
+     if (g_en_rp.on) {  // GOW1 RPDIAG
+       using std::chrono::duration_cast; using std::chrono::microseconds;  // GOW1 RPDIAG
+       const auto en_t3 = std::chrono::steady_clock::now();  // GOW1 RPDIAG
