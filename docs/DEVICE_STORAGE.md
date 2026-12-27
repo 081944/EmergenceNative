@@ -5,7 +5,7 @@ folder in shared storage, the way every other port on this handheld does (Halo4,
 of the app's private `Android/data/.../files` folders. Made because the player asked for the games, the
 launcher's settings and the saves to sit under `Games/`, visible and copyable.
 
-Only the launcher (`frontend`) is changed. The four games' packs and the runtime are laid out by the pack
+The shared storage change lives in the launcher (`frontend`). The four games' packs and the runtime are laid out by the pack
 format, and the game host (`host/android`) already takes every path from the launcher through the start intent
 (`game_pack`, `runtime_pack`, `game_root`, `files`), so it follows automatically.
 
@@ -48,11 +48,18 @@ format, and the game host (`host/android`) already takes every path from the lau
   `Integer` and every `getLong` reading it threw — found on the Thor 2026-12-14 as a start-up crash in
   `Games.measured`. `Games.kept()` now also reads whatever number type it finds, so an old file cannot crash it.
 
-`MainActivity.onCreate` asks for all-files access before anything else and says why (one screen, two languages);
-coming back from Android's page recreates the activity, which then finds access granted.
+## Compact launcher on this fork
 
-The patch is `patches/shared-games-storage.patch`; apply it on top of a fresh checkout with
-`git apply ../../patches/shared-games-storage.patch` from the repository root.
+The home icon starts Gears of War 3 directly. Android must grant all-files access to use the shared root.
+The launcher checks for `gow3/game/default.xex`, the required title update and the installed game and runtime packs.
+When something is missing, **安装管理** opens the upstream setup interface. Executable packs and custom driver
+libraries still use app-private storage. Copying the shared folder alone does not reinstall them.
+
+Long-press the app icon and choose **游戏设置** on launchers supporting Android shortcuts. During gameplay,
+Back or Guide opens the compact panel. Frame rate, quality and driver changes apply on the next game start.
+40 FPS requires a suitable 120 Hz mode. The physical button mapping applies on resume and is backed up
+in `settings/launcher.json` under `en.button_map`. Each assignment swaps two functions. Analog triggers,
+directional input, touch input and the Guide button keep their original behavior.
 
 ## What stays in the app's private storage, on purpose
 

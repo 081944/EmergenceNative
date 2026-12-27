@@ -458,7 +458,7 @@ final class Games {
      * Gears of War, 2026-12-13: "no function registered" inside the update's code). Put back the install's own
      * waiting-for-update marker, so the card says Add title update and the update-only install puts the patch back.
      */
-    private static boolean updateGone(Game g, java.io.File home) {
+    static boolean updateGone(Game g, java.io.File home) {
         if (Install.titleUpdate(g) == null || new java.io.File(home, "game/default.xexp").isFile()) return false;
         if (Install.running(g) != null) return false;
         try {

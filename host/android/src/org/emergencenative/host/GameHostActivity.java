@@ -96,6 +96,7 @@ public class GameHostActivity extends SDLActivity {
     }
 
     private void configure() throws IOException {
+        buttonMap = new ButtonMap(extra(ButtonMap.EXTRA));
         game = String.valueOf(extra("game"));
         String gamePack = extra("game_pack");
         String runtimePack = extra("runtime_pack");
@@ -645,6 +646,7 @@ public class GameHostActivity extends SDLActivity {
     // Mode button, where the device delivers one, and on Back. This activity is paused under the
     // panel and stays visible. Result 2: the player chose to end the session.
     private final HashSet<Integer> loggedKeys = new HashSet<Integer>();
+    private ButtonMap buttonMap = new ButtonMap(null);
     private boolean sessionPanelOpen = false;
 
     private void openSessionPanel() {
@@ -659,6 +661,9 @@ public class GameHostActivity extends SDLActivity {
                 .putExtra("game", game)
                 .putExtra("en.touch.allowed", touchShared || !"1".equals(extra("en.split_pads")));
         try {
+            if (extra(ButtonMap.EXTRA) != null) {
+                intent.setClassName(getPackageName(), getPackageName() + ".LauncherActivity");
+            }
             startActivityForResult(intent, REQUEST_SESSION_PANEL);
             sessionPanelOpen = true;
             EnSurface.panel(true);   // the game pauses under the panel, as it does under the console's guide
@@ -684,6 +689,13 @@ public class GameHostActivity extends SDLActivity {
                 openSessionPanel();
             }
             return true;  // never passed on: Back must not close the game by itself
+        }
+        // Translate before QuickChord so delayed presses and releases follow the same mapping.
+        int mapped = buttonMap.translate(code);
+        if (mapped != code && TouchConfig.pad(event.getDevice())) {
+            event = new android.view.KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(),
+                    mapped, event.getRepeatCount(), event.getMetaState(), event.getDeviceId(), 0,
+                    event.getFlags(), event.getSource());
         }
         // Quick keys (owner, 2026-12-04; any buttons since 2026-12-26): QuickChord decides what the game may see.
         boolean down = event.getAction() == android.view.KeyEvent.ACTION_DOWN;
@@ -781,6 +793,9 @@ public class GameHostActivity extends SDLActivity {
             return;
         }
         sessionPanelOpen = false;
+        if (data != null && data.hasExtra(ButtonMap.EXTRA)) {
+            buttonMap = new ButtonMap(data.getStringExtra(ButtonMap.EXTRA));
+        }
         if (data != null && data.hasExtra(TouchConfig.PREFIX + "mode") && touch != null) {
             touch.apply(TouchConfig.read(data));
             editTouchOnResume = data.getBooleanExtra(TouchConfig.PREFIX + "edit", false);
