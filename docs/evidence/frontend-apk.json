@@ -1,7 +1,7 @@
 {
-  "file": "EmergenceNative-gamesroot4.apk",
-  "bytes": 29293763,
-  "sha256": "d4c9598ae7b8c31578a69c323802bd731de4c89210d23af5cbd603d46fca95a4",
+  "file": "EmergenceNative-thor-eco1.apk",
+  "bytes": 29674758,
+  "sha256": "6bb1bd28712e51ff6f87a9ad7c2a3bb2def40599059cfdd3458adfd629daf7e8",
   "signed_and_verified": true,
-  "hardware_tested": false
+  "hardware_tested": true
 }

@@ -21,6 +21,11 @@ import org.emergencenative.host.ButtonMap;
 /** Direct launch and the in-game panel share the same settings in the launcher process. */
 public final class LauncherActivity extends Activity {
     private static final String GAME = "gow3";
+    private static final String ECO = "gow3.thorEco";
+
+    private boolean eco() {
+        return Prefs.get(this).getBoolean(ECO, "AYN Thor".equalsIgnoreCase(android.os.Build.MODEL));
+    }
     private boolean panel, checking, resumed, pending;
     private ButtonMap buttons;
     private LinearLayout actions;
@@ -127,6 +132,12 @@ public final class LauncherActivity extends Activity {
         try {
             Prefs.get(this).edit().putString(Prefs.LAST_GAME, GAME).apply();
             Games.lastHosted = GAME;
+            if (eco()) {
+                game.putExtra("en.gow3_eco", "1");
+                // Only change automatic filtering. Explicit quality and frame-rate choices win.
+                if (Graphics.AUTO.equals(Graphics.chosen(this)) && Graphics.HIGH.equals(Graphics.effective(this)))
+                    game.putExtra(Graphics.EXTRA, Graphics.MEDIUM);
+            }
             startActivity(game.putExtra(ButtonMap.EXTRA, buttons.toString()));
             finish();
         } catch (ActivityNotFoundException | SecurityException e) {
@@ -146,6 +157,11 @@ public final class LauncherActivity extends Activity {
                 finish();
             });
         }
+        Button power = button(eco() ? "节能渲染     开" : "节能渲染     关", null);
+        power.setOnClickListener(v -> {
+            Prefs.get(this).edit().putBoolean(ECO, !eco()).apply();
+            power.setText(eco() ? "节能渲染     开" : "节能渲染     关");
+        });
         Button fps = button("帧率上限", null);
         fps.setText("帧率上限     " + FrameRates.chosen(this, GAME) + " FPS");
         fps.setOnClickListener(v -> {

@@ -66,13 +66,20 @@ public class GameHostActivity extends SDLActivity {
 
     // The frame rate the launcher asked for ("en.frame_rate"), when this game, Android and the screen can do it.
     // 40 only looks even on a 120 Hz screen (three refreshes a frame), so the window asks for that screen mode.
+    private boolean gow3Eco() {
+        return "gow3".equals(game) && "1".equals(extra("en.gow3_eco"));
+    }
+
     private void configureFrameRate() {
         android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : null;
         if (display == null) display = getWindowManager().getDefaultDisplay();
-        int mode120 = 0;
+        int mode120 = 0, mode60 = 0;
         if (display != null) {
             android.view.Display.Mode current = display.getMode();
             for (android.view.Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                        && Math.abs(mode.getRefreshRate() - 60f) < 1f) mode60 = mode.getModeId();
                 if (mode.getPhysicalWidth() == current.getPhysicalWidth()
                         && mode.getPhysicalHeight() == current.getPhysicalHeight()
                         && Math.abs(mode.getRefreshRate() - 120f) < 1f) mode120 = mode.getModeId();
@@ -82,6 +89,11 @@ public class GameHostActivity extends SDLActivity {
         if (extra(FrameRate.EXTRA) != null) android.util.Log.i(TAG,
                 "frame rate: asked for " + extra(FrameRate.EXTRA) + ", using " + frameRate
                         + (mode120 != 0 ? ", the screen has a 120 Hz mode" : ", no 120 Hz screen mode"));
+        if (gow3Eco() && frameRate == 30 && mode60 != 0) {
+            android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.preferredDisplayModeId = mode60;
+            getWindow().setAttributes(lp);
+        }
         if (frameRate == 40 && mode120 != 0) {
             android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.preferredDisplayModeId = mode120;
@@ -247,6 +259,18 @@ public class GameHostActivity extends SDLActivity {
     // does not pass these on to the game, whose settings parser does not know them.
     private void applyEnvironmentOptions() {
         ArrayList<String> tokens = new ArrayList<String>(packArguments);
+        if (gow3Eco()) {
+            // First-run defaults. Keep pack choices unless the developer has an explicit override.
+            String[] defaults = {"EN_PRELOAD_UPLOADS=2", "EN_HOLD_WHOLE=1", "EN_DIRECT_RESOLVE=1",
+                    "EN_DIRECT_RESOLVE_SEVERAL=1", "EN_SKIP_NULL_DRAWS=1", "EN_CLEAR_QUAD_AS_CLEAR=1",
+                    "EN_FRAMES_IN_FLIGHT=2"};
+            for (String value : defaults) {
+                String key = "--en.env=" + value.substring(0, value.indexOf('=') + 1);
+                boolean present = false;
+                for (String token : tokens) if (token.startsWith(key)) present = true;
+                if (!present) tokens.add("--en.env=" + value);
+            }
+        }
         // The player's "Cinematic motion blur" choice (launcher extra "en.cinematic_blur" = "1"): the game's own
         // motion blur in real cutscenes only. Off everywhere otherwise (owner, 2026-12-04). After the pack's own
         // arguments, so it wins over their default; before the test options, so a test can still choose.
@@ -268,6 +292,8 @@ public class GameHostActivity extends SDLActivity {
                 continue;
             }
             String pair = token.substring("--en.env=".length());
+            // The Thor test file requests per-draw statistics, not actual tile merging.
+            if (gow3Eco() && "EN_TILE_MERGE=count".equals(pair)) continue;
             int eq = pair.indexOf('=');
             if (eq > 0) {
                 try {
@@ -469,7 +495,16 @@ public class GameHostActivity extends SDLActivity {
         // Every game logs each frame over 50 ms with its cause (SDK patch 0027): any session played on a test
         // device, in any of the four games, leaves a record to work from without setting anything up first. It
         // only writes on a slow frame. Test options can still override it (=0 turns it off).
-        args.add("--gpu.vulkan.hitch_log_ms=50");
+        if (gow3Eco()) {
+            // SDK 0101/0104 limit attachment traffic. 0102 skips per-draw timers at zero.
+            args.add("--gpu.vulkan.render_area_from_scissor=true");
+            args.add("--gpu.vulkan.store_unwritten_depth_none=true");
+            args.add("--gpu.vulkan.hitch_log_ms=0");
+            android.util.Log.i(TAG, "GOW3 eco: bounded render area, skip unchanged depth stores, no hitch timers"
+                    + ", fps=" + frameRate + ", graphics=" + graphics + ", runtime=" + runtimeBuild);
+        } else {
+            args.add("--gpu.vulkan.hitch_log_ms=50");
+        }
         if (options != null) {
             for (String token : options.trim().split("\\s+")) {
                 if (token.startsWith("--") && !token.startsWith("--en.driver=") && !token.startsWith("--en.env=")
